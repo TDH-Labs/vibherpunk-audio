@@ -1,10 +1,82 @@
+# Python and virtual environments
 .venv/
+.venv*/
 __pycache__/
-logs/
-logs-mobile/
-*.bak*
+*.pyc
+*.pyo
+
+# Environment variables and secrets - strictly zero-leak invariant
 .env
+.env*
+*.env
+*.key
+*.token
+*.pem
+*secret*
+*token*
+
+# Audio, video, and binary artifacts
 *.wav
 *.raw
 *.webm
+*.mp3
+*.zip
+tools/rhubarb*
+models/
+voices/
+voices-*
+
+# Client experimental assets
+client/mouth-*.jpg
+client/avatar-idle.mp4
+client/avatar-listening.mp4
+client/avatar-loop.mp4
+client/avatar-speech.mp4
+client/avatar-talking.mp4
+client/avatar-192.png
+client/avatar-512.png
+
+# Logs and diagnostic runs
+logs/
+logs*/
+*.log
+*.err
+*.jsonl
+logs-routed-*.json
+
+# Temporary, scratch, and backup files
+*.bak*
+*.today*
 .DS_Store
+*.embed-*
+patch_*.py
+probe_*.py
+render_*.py
+lane2/golden.json
+run_lane_mlx.sh
+
+# Scratch and operational notes
+AGENTS.md
+PROJECT.md
+STATUS.md
+DECISION*.md
+DESK-BINDING.md
+CLEANUP-PLAN*.md
+plan.md
+research.md
+scratchpad.md
+docs/
+
+# Bench and scratch workspaces
+lane2-lfm3/
+lane3/
+lane2tests/
+work/
+archive/
+inbox/
+outputs/
+.proxytest/
+
+# Scratch test harnesses
+tests/run*.sh
+tests/rtc_client.py

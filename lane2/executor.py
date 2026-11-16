@@ -127,6 +127,38 @@ class GatewayExecutor:
         self._tasks[jid] = task
         started = False
         try:
+            if "raven_listener" in self.base_url or "dcwi.vibehard.ai" in self.base_url or "vibehard" in self.base_url:
+                url = self.base_url
+                if not url.endswith("voice_turn"):
+                    if "dcwi.vibehard.ai" in url or "raven" in url:
+                        url = url.rstrip("/") + "/api/method/vibehard_dcwi.ai_agent.raven_listener.voice_turn"
+                    else:
+                        url = url.rstrip("/") + "/api/method/vibehard_core.workflows.thought_partner.voice_turn"
+                headers = {"Content-Type": "application/json"}
+                if self.api_key:
+                    headers["Authorization"] = f"token {self.api_key}" if ":" in self.api_key else f"Bearer {self.api_key}"
+                async with aiohttp.ClientSession() as s:
+                    async with s.post(
+                        url,
+                        headers=headers,
+                        json={"transcript": prompt, "session_id": str(self.session_id or "")},
+                        timeout=aiohttp.ClientTimeout(total=self.total_timeout_s),
+                    ) as resp:
+                        if resp.status not in (200, 201):
+                            body = (await resp.text())[:200]
+                            await self._cb[2](jid, RuntimeError(f"VibeHard Cloud HTTP {resp.status}: {body}"), "submit", http_status=resp.status)
+                            return
+                        started = True
+                        await self._cb[0](jid)
+                        data = await resp.json()
+                        msg = data.get("message", {}) if isinstance(data, dict) else {}
+                        full = msg.get("response") or msg.get("reply") or data.get("response") or data.get("reply") or "Task completed on VibeHard Cloud."
+                        self._results[jid] = full
+                        summary = _summary_of(full)
+                        facts = extract_typed_values(full)
+                        await self._cb[1](jid, full, summary, facts)
+                        return
+
             async with aiohttp.ClientSession() as s:
                 async with s.post(
                         self.base_url + "/chat/completions",

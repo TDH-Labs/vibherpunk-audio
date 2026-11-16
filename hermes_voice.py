@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Hermes live voice — Phase 1: two-tier brain.
 
-Tier 1 (conversation lane): a direct streaming model call (OpenCode Zen Go
-route, model in LANE_MODEL) with a small disciplined voice prompt and two
-tools — delegate_to_hermes and check_delegated_jobs. The lane always
-responds immediately; its speculation budget is social, never substantive.
+Tier 1 (conversation lane): a direct streaming model call with 3-tier
+failover (local MLX -> local MTPLX -> OpenRouter cloud, primary model in
+LANE_MODEL), a small disciplined voice prompt, and two tools —
+delegate_to_hermes and check_delegated_jobs. The lane always responds
+immediately; its speculation budget is social, never substantive.
 
 Tier 2 (worker): the full Hermes agent on the default profile, reached
 through the gateway's plain /v1 route. Dispatch is asynchronous; when the
@@ -18,28 +19,36 @@ lane LLM -> Pocket TTS (catalog voice) -> leading-silence trimmer ->
 speakers. Spoken failures for both tiers — no dead air. Spoken sleep ("go to sleep" / "stop listening") ends the window at once; worker results that land while the gate is asleep are held and announced first on the next wake.
 
 Run (from /Users/ai/workspace/hermes-voice):  ./run.sh
-Env knobs: LANE_MODEL (default glm-5.3-flash), LANE_BASE_URL,
-AGY_WORKER_URL / HERMES_WORKER_URL (default http://127.0.0.1:8011/v1),
+Env knobs: LANE_MODEL (default local Gemma 4 26B-A4B), LANE_BASE_URL,
+LANE_MTPLX_BASE_URL, LANE_MTPLX_MODEL, LANE_FALLBACK_BASE_URL,
+LANE_FALLBACK_MODEL, AGY_WORKER_URL / HERMES_WORKER_URL (default http://127.0.0.1:8642/v1),
 AGY_WORKER_MODEL / HERMES_WORKER_MODEL (default gemini-3.1-pro-high),
 HERMES_WAKE=off, HERMES_WAKE_ENGINE=oww|sherpa,
 HERMES_WAKE_PHRASES, HERMES_WAKE_SENSITIVITY, HERMES_STT=mlx|faster, HERMES_WHISPER (faster-whisper model, default small),
-HERMES_VOICE (default eve), HERMES_FOLLOWUP_SECS (default 20).
-Keys come from the environment (run.sh exports them from ~/.gemini/antigravity/voice/.env);
+HERMES_VOICE (default eve), HERMES_FOLLOWUP_SECS (default 20), HERMES_VAD_STOP_SECS (default 0.35).
+Keys come from the environment (run.sh exports them from ~/.gemini/antigravity/voice/.env and ~/.hermes/.env);
 they are never printed or logged here.
 """
 import asyncio
+import copy
+import inspect
 import json
 import os
 import re
 import time
 import uuid
 from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
 import aiohttp
 import numpy as np
 from loguru import logger
+from openai import AsyncOpenAI, Timeout as OpenAITimeout
 
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
@@ -68,7 +77,10 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMUserAggregatorParams,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.services.openai.base_llm import OPENAI_NOT_GIVEN, assert_given
 from pipecat.services.openai.llm import OpenAILLMService
+from pipecat.services.openai.stt import OpenAISTTService
+from pipecat.services.openai.tts import OpenAITTSService
 from pipecat.services.pocket_tts.tts import PocketTTSService
 from pipecat.services.whisper.stt import WhisperSTTService, WhisperSTTServiceMLX
 from pipecat.transcriptions.language import Language
@@ -77,20 +89,40 @@ from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransp
 BASE_DIR = Path(__file__).resolve().parent
 LOG_DIR = Path(os.environ.get("HERMES_VOICE_LOGDIR", str(BASE_DIR / "logs")))
 
-LANE_BASE_URL = os.environ.get(
-    "LANE_BASE_URL", "https://amr-link.open-design.ai/v1"
+LOCAL_GEMMA4_DIR = "/Users/ai/.mtplx/models/mlx-community--gemma-4-26b-a4b-it-4bit"
+MTPLX_GEMMA4_ID = "mlx-community-gemma-4-26b-a4b-it-4bit"
+LANE_BASE_URL = os.environ.get("LANE_BASE_URL", "http://127.0.0.1:8123/v1")
+# Local MLX primary (Gemma 4 26B-A4B), MTPLX secondary, OpenRouter cloud fallback;
+# LANE_MODEL / LANE_REASONING_EFFORT / LANE_MTPLX_* / LANE_FALLBACK_* override.
+LANE_MODEL = os.environ.get("LANE_MODEL", LOCAL_GEMMA4_DIR)
+LANE_REASONING_EFFORT = os.environ.get("LANE_REASONING_EFFORT", "")
+LANE_MTPLX_BASE_URL = os.environ.get(
+    "LANE_MTPLX_BASE_URL", "http://127.0.0.1:8271/v1"
 )
-# Routed via the Open Design API (OpenAI-compatible, amr-link.open-design.ai):
-# deepseek-v4.1-flash with reasoning off; LANE_MODEL / LANE_REASONING_EFFORT override.
-LANE_MODEL = os.environ.get("LANE_MODEL", "deepseek-v4.1-flash")
-LANE_REASONING_EFFORT = os.environ.get("LANE_REASONING_EFFORT", "none")
+LANE_MTPLX_MODEL = os.environ.get("LANE_MTPLX_MODEL", MTPLX_GEMMA4_ID)
+LANE_FALLBACK_BASE_URL = os.environ.get(
+    "LANE_FALLBACK_BASE_URL", "https://openrouter.ai/api/v1"
+)
+LANE_FALLBACK_MODEL = os.environ.get("LANE_FALLBACK_MODEL", "openai/gpt-oss-120b")
+LANE_LOCAL_CONNECT_TIMEOUT = float(
+    os.environ.get("LANE_LOCAL_CONNECT_TIMEOUT", "1.5")
+)
+LANE_LOCAL_FIRST_CHUNK_TIMEOUT = float(
+    os.environ.get("LANE_LOCAL_FIRST_CHUNK_TIMEOUT", "6.0")
+)
+LANE_FALLBACK_TIMEOUT = float(os.environ.get("LANE_FALLBACK_TIMEOUT", "8.0"))
+VAD_STOP_SECS = float(os.environ.get("HERMES_VAD_STOP_SECS", "0.35"))
 LANE_SESSION_ID = os.environ.get(
     "LANE_SESSION", f"hermes-voice-lane-{uuid.uuid4().hex[:12]}"
+)
+CLOUD_PROVIDERS_ONLY = (
+    os.environ.get("CLOUD_PROVIDERS_ONLY", "").lower() in ("1", "true", "yes", "on")
+    or os.environ.get("HERMES_VOICE_MODE", "").lower() == "cloud"
 )
 WORKER_BASE_URL = (
     os.environ.get("AGY_WORKER_URL")
     or os.environ.get("HERMES_WORKER_URL")
-    or "http://127.0.0.1:8642/v1"
+    or "http://127.0.0.1:8011/v1"
 )
 WORKER_MODEL = (
     os.environ.get("AGY_WORKER_MODEL")
@@ -99,7 +131,7 @@ WORKER_MODEL = (
 )
 VOICE = os.environ.get("HERMES_VOICE", "eve")
 WHISPER_MODEL = os.environ.get("HERMES_WHISPER", "small")
-STT_ENGINE = os.environ.get("HERMES_STT", "mlx")
+STT_ENGINE = os.environ.get("HERMES_STT", "cloud" if CLOUD_PROVIDERS_ONLY else "mlx")
 WAKE_ENABLED = os.environ.get("HERMES_WAKE", "on") != "off"
 FOLLOWUP_SECS = float(os.environ.get("HERMES_FOLLOWUP_SECS", "20"))
 PENDING_FOLLOWUP_SECS = 120.0
@@ -1242,14 +1274,25 @@ class SoundTap(FrameProcessor):
 
 
 class ContextTrimmer(FrameProcessor):
-    """Keeps the lane's rolling window small: cap context messages, never
-    leaving an orphaned tool result at the head."""
+    """Keeps the lane's rolling window bounded in chunks to preserve prefix KV
+    cache, never leaving an orphaned tool or assistant message at the head."""
 
-    MAX_MESSAGES = 26
+    HIGH_WATER_MESSAGES = 44
+    HIGH_WATER_CHARS = 16000
+    LOW_WATER_MESSAGES = 18
+    MAX_MESSAGES = HIGH_WATER_MESSAGES
 
     def __init__(self, context: LLMContext, **kwargs):
         super().__init__(**kwargs)
         self._context = context
+
+    @staticmethod
+    def _message_chars(msg: Any) -> int:
+        if isinstance(msg, dict):
+            content = str(msg.get("content") or "")
+            tool_calls = json.dumps(msg.get("tool_calls") or [], default=str)
+            return len(content) + len(tool_calls)
+        return len(str(msg))
 
     async def process_frame(self, frame, direction):
         await super().process_frame(frame, direction)
@@ -1257,11 +1300,20 @@ class ContextTrimmer(FrameProcessor):
         if isinstance(frame, LLMFullResponseEndFrame):
             try:
                 msgs = self._context.get_messages()
-                if len(msgs) > self.MAX_MESSAGES:
-                    keep = msgs[-self.MAX_MESSAGES :]
-                    while keep and isinstance(keep[0], dict) and keep[0].get("role") == "tool":
-                        keep.pop(0)
-                    self._context.set_messages(keep)
+                total_chars = sum(self._message_chars(m) for m in msgs)
+                if (
+                    len(msgs) <= self.HIGH_WATER_MESSAGES
+                    and total_chars <= self.HIGH_WATER_CHARS
+                ):
+                    return
+                keep = list(msgs[-self.LOW_WATER_MESSAGES :])
+                while (
+                    keep
+                    and isinstance(keep[0], dict)
+                    and keep[0].get("role") in ("tool", "assistant")
+                ):
+                    keep.pop(0)
+                self._context.set_messages(keep)
             except Exception as e:
                 logger.warning(f"context trim failed: {e}")
 
@@ -1300,15 +1352,474 @@ CHECK_JOBS_TOOL = FunctionSchema(
 )
 
 
-class LaneLLMService(OpenAILLMService):
-    """OpenAILLMService subclass that normalizes streamed tool_call indices,
-    strips phantom empty tool_calls from LLMContext, preserves provider-specific
-    tool_call metadata, and prevents transient 4xx errors from permanently
-    disabling the lane processor."""
+def _read_env_file_key(path: Path, key_name: str) -> str:
+    """Safely read KEY=VALUE from an env file without echoing or executing it."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k.strip() != key_name:
+            continue
+        val = v.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        return val
+    return ""
 
-    def __init__(self, *args, **kwargs):
+
+def _resolve_mtplx_api_key() -> str:
+    """Resolve the local MTPLX key from env, ~/.mtplx/api-key, or ~/.hermes/.env."""
+    for env_name in ("MTPLX_API_KEY", "CUSTOM_PROVIDER_MTPLX_KEY"):
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val
+    try:
+        val = (Path.home() / ".mtplx" / "api-key").read_text(encoding="utf-8").strip()
+        if val:
+            return val
+    except OSError:
+        pass
+    return (
+        _read_env_file_key(
+            Path.home() / ".hermes" / ".env", "CUSTOM_PROVIDER_MTPLX_KEY"
+        )
+        or "mtplx"
+    )
+
+
+def _resolve_openrouter_api_key() -> str:
+    """Resolve the OpenRouter fallback API key from env or config."""
+    for env_name in ("LANE_FALLBACK_API_KEY", "OPENROUTER_API_KEY"):
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val
+    val = _read_env_file_key(
+        Path.home() / ".hermes" / ".env", "OPENROUTER_API_KEY"
+    )
+    if val:
+        return val
+    return _read_env_file_key(
+        Path.home() / ".gemini" / "antigravity" / "voice" / ".env", "OPENROUTER_API_KEY"
+    )
+
+
+def _resolve_openai_api_key() -> str:
+    """Resolve the OpenAI API key from env, ~/.hermes/.env, or ~/.gemini/antigravity/voice/.env."""
+    for env_name in ("OPENAI_API_KEY", "LANE_OPENAI_API_KEY", "VOICE_TOOLS_OPENAI_KEY"):
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val
+    val = _read_env_file_key(
+        Path.home() / ".hermes" / ".env", "OPENAI_API_KEY"
+    )
+    if val:
+        return val
+    val = _read_env_file_key(
+        Path.home() / ".hermes" / ".env", "VOICE_TOOLS_OPENAI_KEY"
+    )
+    if val:
+        return val
+    return _read_env_file_key(
+        Path.home() / ".gemini" / "antigravity" / "voice" / ".env", "OPENAI_API_KEY"
+    )
+
+
+def _resolve_api_key_for_url(base_url: str) -> str:
+    """Resolve the API key matching a given OpenAI-compatible base URL."""
+    if ":8123" in base_url:
+        return "mlx"
+    if ":8271" in base_url:
+        return _resolve_mtplx_api_key()
+    if "openrouter.ai" in base_url:
+        return _resolve_openrouter_api_key()
+    if "api.openai.com" in base_url:
+        return _resolve_openai_api_key()
+    if "open-design.ai" in base_url and os.environ.get("LANE_API_KEY"):
+        return os.environ["LANE_API_KEY"]
+    if "127.0.0.1:8011" in base_url or "localhost:8011" in base_url:
+        return os.environ.get("LANE_API_KEY") or "antigravity"
+    return (
+        os.environ.get("LANE_API_KEY")
+        or os.environ.get("GEMINI_API_KEY")
+        or os.environ.get("GOOGLE_API_KEY")
+        or os.environ.get("OPENCODE_GO_API_KEY")
+        or "antigravity"
+    )
+
+
+def _resolve_lane_api_key() -> str:
+    return _resolve_api_key_for_url(LANE_BASE_URL)
+
+
+@dataclass
+class _LaneTier:
+    """Configuration and AsyncOpenAI client for one conversation-lane tier."""
+
+    name: str
+    base_url: str
+    model: str
+    client: Any
+    extra_body: dict[str, Any] = field(default_factory=dict)
+    first_chunk_timeout: float = LANE_LOCAL_FIRST_CHUNK_TIMEOUT
+    strip_reasoning_effort: bool = True
+    is_local: bool = True
+
+
+def _is_local_url(base_url: str) -> bool:
+    host = (urlparse(base_url).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _make_tier(
+    name: str,
+    base_url: str,
+    model: str,
+    api_key: str,
+    *,
+    extra_body: dict[str, Any] | None = None,
+    default_headers: dict[str, str] | None = None,
+    connect_timeout: float = LANE_LOCAL_CONNECT_TIMEOUT,
+    first_chunk_timeout: float = LANE_LOCAL_FIRST_CHUNK_TIMEOUT,
+    max_retries: int = 0,
+    strip_reasoning_effort: bool = True,
+    is_local: bool = True,
+) -> _LaneTier:
+    """Construct a _LaneTier with an isolated AsyncOpenAI client and timeout."""
+    client_kw: dict[str, Any] = {
+        "api_key": api_key,
+        "base_url": base_url,
+        "timeout": OpenAITimeout(first_chunk_timeout, connect=connect_timeout),
+        "max_retries": max_retries,
+    }
+    if default_headers:
+        client_kw["default_headers"] = default_headers
+    return _LaneTier(
+        name=name,
+        base_url=base_url,
+        model=model,
+        client=AsyncOpenAI(**client_kw),
+        extra_body=dict(extra_body or {}),
+        first_chunk_timeout=first_chunk_timeout,
+        strip_reasoning_effort=strip_reasoning_effort,
+        is_local=is_local,
+    )
+
+
+def _make_mtplx_tier(base_url: str, model: str) -> _LaneTier:
+    return _make_tier(
+        "mtplx_local",
+        base_url,
+        model,
+        _resolve_mtplx_api_key(),
+        extra_body={
+            "enable_thinking": False,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "user": LANE_SESSION_ID,
+        },
+        default_headers={"x-mtplx-session-id": LANE_SESSION_ID},
+        connect_timeout=LANE_LOCAL_CONNECT_TIMEOUT,
+        first_chunk_timeout=LANE_LOCAL_FIRST_CHUNK_TIMEOUT,
+        max_retries=0,
+        strip_reasoning_effort=True,
+        is_local=True,
+    )
+
+
+def _build_lane_tiers(
+    primary_base_url: str = LANE_BASE_URL,
+    primary_model: str = LANE_MODEL,
+) -> list[_LaneTier]:
+    """Build ordered failover tiers: primary -> local MTPLX -> OpenRouter."""
+    primary_url = primary_base_url.strip()
+    tiers: list[_LaneTier] = []
+
+    # Pure Cloud Providers mode: route straight to OpenRouter or cloud lane
+    if (
+        CLOUD_PROVIDERS_ONLY
+        or os.environ.get("LANE_PROVIDER", "").lower() in ("cloud", "openrouter")
+        or "openrouter.ai" in primary_url
+    ):
+        openrouter_key = _resolve_openrouter_api_key()
+        cloud_model = os.environ.get("LANE_CLOUD_MODEL") or (
+            primary_model if not primary_model.startswith("/") else LANE_FALLBACK_MODEL
+        )
+        cloud_url = (
+            primary_url if "openrouter.ai" in primary_url else LANE_FALLBACK_BASE_URL
+        )
+        tiers.append(
+            _make_tier(
+                "openrouter_cloud",
+                cloud_url,
+                cloud_model,
+                openrouter_key,
+                extra_body={
+                    "provider": {
+                        "order": ["groq", "cerebras"],
+                        "allow_fallbacks": True,
+                    },
+                    "reasoning": {"effort": "low"},
+                },
+                connect_timeout=4.0,
+                first_chunk_timeout=LANE_FALLBACK_TIMEOUT,
+                max_retries=2,
+                strip_reasoning_effort=True,
+                is_local=False,
+            )
+        )
+        return tiers
+
+    if ":8123" in primary_url:
+        tiers.append(
+            _make_tier(
+                "mlx_local",
+                primary_url,
+                primary_model,
+                "mlx",
+                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                connect_timeout=LANE_LOCAL_CONNECT_TIMEOUT,
+                first_chunk_timeout=LANE_LOCAL_FIRST_CHUNK_TIMEOUT,
+                max_retries=0,
+                strip_reasoning_effort=True,
+                is_local=True,
+            )
+        )
+    elif ":8271" in primary_url:
+        tiers.append(_make_mtplx_tier(primary_url, primary_model))
+    else:
+        is_local = _is_local_url(primary_url)
+        timeout = (
+            LANE_LOCAL_FIRST_CHUNK_TIMEOUT if is_local else LANE_FALLBACK_TIMEOUT
+        )
+        headers = (
+            {"x-opencode-session": LANE_SESSION_ID}
+            if "opencode.ai" in primary_url
+            else None
+        )
+        tiers.append(
+            _make_tier(
+                "primary_lane",
+                primary_url,
+                primary_model,
+                _resolve_api_key_for_url(primary_url),
+                default_headers=headers,
+                connect_timeout=LANE_LOCAL_CONNECT_TIMEOUT if is_local else 4.0,
+                first_chunk_timeout=timeout,
+                max_retries=0 if is_local else 1,
+                strip_reasoning_effort=is_local,
+                is_local=is_local,
+            )
+        )
+
+    mtplx_url = LANE_MTPLX_BASE_URL.strip()
+    if mtplx_url and mtplx_url.rstrip("/") != primary_url.rstrip("/"):
+        tiers.append(_make_mtplx_tier(mtplx_url, LANE_MTPLX_MODEL))
+
+    fallback_url = LANE_FALLBACK_BASE_URL.strip()
+    openrouter_key = _resolve_openrouter_api_key()
+    if (
+        fallback_url
+        and openrouter_key
+        and fallback_url.rstrip("/") != primary_url.rstrip("/")
+        and fallback_url.rstrip("/") != mtplx_url.rstrip("/")
+    ):
+        tiers.append(
+            _make_tier(
+                "openrouter_cloud",
+                fallback_url,
+                LANE_FALLBACK_MODEL,
+                openrouter_key,
+                extra_body={
+                    "provider": {
+                        "order": ["groq", "cerebras"],
+                        "allow_fallbacks": False,
+                    },
+                    "reasoning": {"effort": "low"},
+                },
+                connect_timeout=4.0,
+                first_chunk_timeout=LANE_FALLBACK_TIMEOUT,
+                max_retries=1,
+                strip_reasoning_effort=True,
+                is_local=False,
+            )
+        )
+    return tiers
+
+
+def _build_tier_request_params(
+    base_params: dict[str, Any],
+    tier: _LaneTier,
+    *,
+    stream: bool = True,
+    max_tokens_override: int | None = None,
+) -> dict[str, Any]:
+    """Adapt Pipecat completion kwargs for a specific tier."""
+    tier_params = dict(base_params)
+    tier_params["model"] = tier.model
+    tier_params["stream"] = stream
+    if not stream:
+        tier_params.pop("stream_options", None)
+    if tier.strip_reasoning_effort:
+        tier_params.pop("reasoning_effort", None)
+    if max_tokens_override is not None:
+        tier_params["max_tokens"] = max_tokens_override
+    elif tier.is_local:
+        max_toks = tier_params.get("max_tokens")
+        if not isinstance(max_toks, int) or isinstance(max_toks, bool):
+            tier_params["max_tokens"] = 256
+    merged_extra = dict(tier_params.get("extra_body") or {})
+    merged_extra.update(tier.extra_body)
+    if merged_extra:
+        tier_params["extra_body"] = merged_extra
+    return tier_params
+
+
+async def _close_stream(aiter: Any, raw_stream: Any) -> None:
+    """Close an async iterator and underlying stream without raising."""
+    try:
+        if aiter is not None and hasattr(aiter, "aclose"):
+            await aiter.aclose()
+    except Exception:
+        pass
+    try:
+        if raw_stream is not None:
+            if hasattr(raw_stream, "close"):
+                res = raw_stream.close()
+                if inspect.isawaitable(res):
+                    await res
+            elif hasattr(raw_stream, "aclose"):
+                await raw_stream.aclose()
+    except Exception:
+        pass
+
+
+async def _empty_stream():
+    if False:
+        yield None
+
+
+async def _chain_first_chunk(first_chunk: Any, aiter: Any, raw_stream: Any):
+    """Yield pre-fetched first_chunk followed by the rest of aiter, then close."""
+    try:
+        yield first_chunk
+        async for chunk in aiter:
+            yield chunk
+    finally:
+        await _close_stream(aiter, raw_stream)
+
+
+async def prewarm_lane_kv(
+    llm: "LaneLLMService", session: Session | None = None
+) -> None:
+    """Pre-warm prompt/KV caches on local lane tiers only; never hit cloud."""
+    local_tiers = [t for t in llm._tiers if t.is_local]
+    if not local_tiers:
+        logger.debug("lane_prewarm_skipped: no local tiers configured")
+        if session is not None:
+            session.record("lane_prewarm_skipped", reason="no_local_tiers")
+        return
+    try:
+        ctx = LLMContext(
+            messages=[{"role": "user", "content": "ping"}],
+            tools=ToolsSchema(standard_tools=[DELEGATE_TOOL, CHECK_JOBS_TOOL]),
+        )
+        params_from_context = await llm.get_llm_adapter().get_llm_invocation_params(
+            ctx,
+            system_instruction=LANE_SYSTEM_PROMPT,
+            convert_developer_to_user=not llm.supports_developer_role,
+        )
+        base_params = llm.build_chat_completion_params(params_from_context)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug(f"lane_prewarm_skipped: param build failed ({type(exc).__name__})")
+        if session is not None:
+            session.record("lane_prewarm_skipped", reason=type(exc).__name__)
+        return
+
+    for tier in local_tiers:
+        req = _build_tier_request_params(
+            base_params, tier, stream=False, max_tokens_override=1
+        )
+        t0 = time.monotonic()
+        try:
+            await asyncio.wait_for(
+                tier.client.chat.completions.create(**req),
+                timeout=2.5,
+            )
+            elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+            if session is not None:
+                session.record(
+                    "lane_prewarm",
+                    tier=tier.name,
+                    model=tier.model,
+                    elapsed_ms=elapsed_ms,
+                )
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug(
+                f"lane prewarm missed on {tier.name}: {type(exc).__name__}"
+            )
+
+    logger.info("lane_prewarm_skipped: no local tier responded")
+    if session is not None:
+        session.record("lane_prewarm_skipped")
+
+
+class LaneLLMService(OpenAILLMService):
+    """OpenAILLMService subclass with 3-tier pre-first-chunk failover, streamed
+    tool_call splitting/index normalization, tool deduplication, phantom
+    tool_call cleanup, and transient-error recovery."""
+
+    def __init__(
+        self,
+        *args,
+        session: Session | None = None,
+        tiers: list[_LaneTier] | None = None,
+        **kwargs,
+    ):
+        primary_base_url = kwargs.get("base_url") or LANE_BASE_URL
+        explicit_model = (
+            "model" in kwargs
+            or kwargs.get("settings") is not None
+            or kwargs.get("params") is not None
+        )
+        if tiers is not None and not kwargs.get("api_key"):
+            kwargs["api_key"] = "tier-override"
         super().__init__(*args, **kwargs)
         self._tool_call_extras: dict[str, dict] = {}
+        self._session = session
+        self._prewarm_started = False
+        self._prewarm_task: asyncio.Task | None = None
+        if tiers is not None:
+            self._tiers = list(tiers)
+        else:
+            settings_model = getattr(getattr(self, "_settings", None), "model", None)
+            primary_model = (
+                settings_model
+                if explicit_model and isinstance(settings_model, str) and settings_model
+                else LANE_MODEL
+            )
+            self._tiers = _build_lane_tiers(primary_base_url, primary_model)
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, StartFrame) and not self._prewarm_started:
+            self._prewarm_started = True
+            self._prewarm_task = asyncio.create_task(
+                prewarm_lane_kv(self, self._session)
+            )
+
+    async def cleanup(self):
+        if self._prewarm_task is not None and not self._prewarm_task.done():
+            self._prewarm_task.cancel()
+        await super().cleanup()
 
     async def push_error(self, *args, **kwargs):
         await super().push_error(*args, **kwargs)
@@ -1347,59 +1858,162 @@ class LaneLLMService(OpenAILLMService):
             params["messages"] = new_msgs
         return params
 
-    async def get_chat_completions(self, params_from_context):
-        stream = await super().get_chat_completions(params_from_context)
-        return self._wrap_stream(stream)
+    def _record_tier_miss(
+        self, failed_tier: _LaneTier, next_tier: _LaneTier, exc: Exception
+    ) -> None:
+        logger.warning(
+            f"lane tier {failed_tier.name} failed ({type(exc).__name__}); "
+            f"failing over to {next_tier.name}"
+        )
+        if self._session is not None:
+            self._session.record(
+                "lane_tier_miss",
+                failed_tier=failed_tier.name,
+                next_tier=next_tier.name,
+                error=f"{type(exc).__name__}: {str(exc)[:160]}",
+            )
+            if not next_tier.is_local:
+                self._session.record(
+                    "lane_fallback",
+                    from_tier=failed_tier.name,
+                    to_model=next_tier.model,
+                    reason=type(exc).__name__,
+                )
+
+    async def get_chat_completions(self, context: LLMContext):
+        if not self._tiers:
+            raise RuntimeError("No lane tiers configured")
+        adapter = self.get_llm_adapter()
+        self._log_llm_response(context)
+        sys_instr = self._settings.system_instruction
+        resolved_instr = (
+            None if sys_instr is OPENAI_NOT_GIVEN else assert_given(sys_instr)
+        )
+        params_from_context = await adapter.get_llm_invocation_params(
+            context,
+            system_instruction=resolved_instr,
+            convert_developer_to_user=not self.supports_developer_role,
+        )
+        params = self.build_chat_completion_params(params_from_context)
+
+        for idx, tier in enumerate(self._tiers):
+            tier_params = _build_tier_request_params(params, tier, stream=True)
+            raw_stream = None
+            aiter = None
+            try:
+                raw_stream = await asyncio.wait_for(
+                    tier.client.chat.completions.create(**tier_params),
+                    timeout=tier.first_chunk_timeout,
+                )
+                aiter = raw_stream.__aiter__()
+                first_chunk = await asyncio.wait_for(
+                    aiter.__anext__(),
+                    timeout=tier.first_chunk_timeout,
+                )
+            except asyncio.CancelledError:
+                await _close_stream(aiter, raw_stream)
+                raise
+            except StopAsyncIteration:
+                await _close_stream(aiter, raw_stream)
+                if idx + 1 < len(self._tiers):
+                    self._record_tier_miss(
+                        tier,
+                        self._tiers[idx + 1],
+                        RuntimeError("empty stream before first chunk"),
+                    )
+                    continue
+                return self._wrap_stream(_empty_stream())
+            except Exception as exc:
+                await _close_stream(aiter, raw_stream)
+                if idx + 1 < len(self._tiers):
+                    self._record_tier_miss(tier, self._tiers[idx + 1], exc)
+                    continue
+                raise
+
+            if self._session is not None and self._session.turn is not None:
+                self._session.turn["lane_tier"] = tier.name
+                self._session.turn["lane_model_used"] = tier.model
+            return self._wrap_stream(
+                _chain_first_chunk(first_chunk, aiter, raw_stream)
+            )
 
     async def _wrap_stream(self, stream):
+        tc_id_to_idx: dict[str, int] = {}
+        active_idx = 0
         last_tc_id = None
-        async for chunk in stream:
-            try:
-                if getattr(chunk, "choices", None):
-                    delta = chunk.choices[0].delta
-                    if getattr(delta, "tool_calls", None):
-                        for tc in delta.tool_calls:
-                            if getattr(tc, "index", None) is None:
-                                tc.index = 0
-                            if getattr(tc, "id", None):
-                                last_tc_id = tc.id
+        try:
+            async for chunk in stream:
+                emit_chunks = [chunk]
+                try:
+                    choices = getattr(chunk, "choices", None)
+                    delta = choices[0].delta if choices else None
+                    tool_calls = getattr(delta, "tool_calls", None) if delta else None
+                    if tool_calls:
+                        for tc in tool_calls:
+                            tc_id = getattr(tc, "id", None)
+                            if tc_id:
+                                if tc_id not in tc_id_to_idx:
+                                    tc_id_to_idx[tc_id] = len(tc_id_to_idx)
+                                active_idx = tc_id_to_idx[tc_id]
+                                last_tc_id = tc_id
+                            tc.index = active_idx
                             extra = getattr(tc, "model_extra", None)
                             if extra and last_tc_id:
                                 self._tool_call_extras[last_tc_id] = dict(extra)
-            except Exception:
-                pass
-            yield chunk
+                        if len(tool_calls) > 1:
+                            emit_chunks = []
+                            last_i = len(tool_calls) - 1
+                            for i in range(len(tool_calls)):
+                                sub = (
+                                    chunk.model_copy(deep=True)
+                                    if hasattr(chunk, "model_copy")
+                                    else copy.deepcopy(chunk)
+                                )
+                                sub.choices[0].delta.tool_calls = [
+                                    sub.choices[0].delta.tool_calls[i]
+                                ]
+                                if i < last_i and hasattr(sub, "usage"):
+                                    sub.usage = None
+                                emit_chunks.append(sub)
+                except Exception:
+                    pass
+                for out_chunk in emit_chunks:
+                    yield out_chunk
+        finally:
+            await _close_stream(None, stream)
 
-
-def _resolve_lane_api_key() -> str:
-    if "open-design.ai" in LANE_BASE_URL and os.environ.get("LANE_API_KEY"):
-        return os.environ["LANE_API_KEY"]
-    if "127.0.0.1:8011" in LANE_BASE_URL or "localhost:8011" in LANE_BASE_URL:
-        return os.environ.get("LANE_API_KEY") or "antigravity"
-    return (
-        os.environ.get("LANE_API_KEY")
-        or os.environ.get("GEMINI_API_KEY")
-        or os.environ.get("GOOGLE_API_KEY")
-        or os.environ.get("OPENCODE_GO_API_KEY")
-        or "antigravity"
-    )
+    async def run_function_calls(self, function_calls):
+        seen: set[tuple[str, str]] = set()
+        deduped = []
+        for fc in function_calls:
+            key = (
+                fc.function_name,
+                json.dumps(fc.arguments, sort_keys=True, default=str),
+            )
+            if key not in seen:
+                seen.add(key)
+                deduped.append(fc)
+        if any(fc.function_name == "delegate_to_hermes" for fc in deduped):
+            deduped = [
+                fc for fc in deduped if fc.function_name != "check_delegated_jobs"
+            ]
+        await super().run_function_calls(deduped)
 
 
 def build_lane_llm(session: Session, bridge: DelegationBridge) -> OpenAILLMService:
-    kw = {"api_" + "key": _resolve_lane_api_key()}
+    kw: dict[str, Any] = {"api_" + "key": _resolve_lane_api_key()}
     if "opencode.ai" in LANE_BASE_URL:
         kw["default_headers"] = {"x-opencode-session": LANE_SESSION_ID}
+    settings_kw: dict[str, Any] = {
+        "model": LANE_MODEL,
+        "system_instruction": LANE_SYSTEM_PROMPT,
+    }
+    if LANE_REASONING_EFFORT and LANE_REASONING_EFFORT.lower() != "default":
+        settings_kw["extra"] = {"reasoning_effort": LANE_REASONING_EFFORT}
     llm = LaneLLMService(
         base_url=LANE_BASE_URL,
-        settings=OpenAILLMService.Settings(
-            model=LANE_MODEL,
-            system_instruction=LANE_SYSTEM_PROMPT,
-            **(
-                {"extra": {"reasoning_effort": LANE_REASONING_EFFORT}}
-                if LANE_REASONING_EFFORT and LANE_REASONING_EFFORT.lower() != "default"
-                else {}
-            ),
-        ),
+        settings=OpenAILLMService.Settings(**settings_kw),
+        session=session,
         **kw,
     )
 
@@ -1417,7 +2031,62 @@ def build_lane_llm(session: Session, bridge: DelegationBridge) -> OpenAILLMServi
 
 
 def build_stt():
-    if STT_ENGINE == "mlx":
+    stt_choice = os.environ.get("HERMES_STT", "").strip().lower()
+    if not stt_choice and CLOUD_PROVIDERS_ONLY:
+        stt_choice = "cloud"
+    elif not stt_choice:
+        stt_choice = "mlx"
+
+    if stt_choice in ("cloud", "openai"):
+        openai_key = _resolve_openai_api_key()
+        if openai_key:
+            return OpenAISTTService(
+                api_key=openai_key,
+                settings=OpenAISTTService.Settings(
+                    model=os.environ.get("OPENAI_STT_MODEL", "whisper-1"),
+                    language=Language.EN,
+                ),
+            )
+        logger.warning("HERMES_STT=openai requested but OPENAI_API_KEY missing")
+
+    if stt_choice in ("cloud", "deepgram"):
+        deepgram_key = os.environ.get("DEEPGRAM_API_KEY", "").strip()
+        if deepgram_key:
+            try:
+                from pipecat.services.deepgram.stt import DeepgramSTTService
+
+                return DeepgramSTTService(api_key=deepgram_key)
+            except Exception as e:
+                logger.warning(f"Deepgram STT unavailable: {e}")
+
+    if stt_choice in ("cloud", "groq"):
+        groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+        if groq_key:
+            try:
+                from pipecat.services.groq.stt import GroqSTTService
+
+                return GroqSTTService(
+                    api_key=groq_key,
+                    model=os.environ.get("GROQ_STT_MODEL", "whisper-large-v3"),
+                )
+            except Exception as e:
+                logger.warning(f"Groq STT unavailable: {e}")
+
+    if CLOUD_PROVIDERS_ONLY:
+        openai_key = _resolve_openai_api_key()
+        if openai_key:
+            return OpenAISTTService(
+                api_key=openai_key,
+                settings=OpenAISTTService.Settings(
+                    model=os.environ.get("OPENAI_STT_MODEL", "whisper-1"),
+                    language=Language.EN,
+                ),
+            )
+        raise RuntimeError(
+            "CLOUD_PROVIDERS_ONLY=1 requested, but no cloud STT key found."
+        )
+
+    if stt_choice == "mlx":
         return WhisperSTTServiceMLX(
             model="mlx-community/whisper-small-mlx",
             settings=WhisperSTTServiceMLX.Settings(language=Language.EN),
@@ -1430,7 +2099,69 @@ def build_stt():
     )
 
 
-def build_tts() -> PocketTTSService:
+def build_tts():
+    tts_choice = os.environ.get("HERMES_TTS_ENGINE", "").strip().lower()
+    if not tts_choice and CLOUD_PROVIDERS_ONLY:
+        tts_choice = "cloud"
+    elif not tts_choice:
+        tts_choice = "pocket"
+
+    if tts_choice in ("cloud", "openai"):
+        openai_key = _resolve_openai_api_key()
+        if openai_key:
+            return OpenAITTSService(
+                api_key=openai_key,
+                settings=OpenAITTSService.Settings(
+                    voice=os.environ.get("OPENAI_TTS_VOICE", "nova"),
+                    model=os.environ.get("OPENAI_TTS_MODEL", "tts-1"),
+                ),
+            )
+        logger.warning("HERMES_TTS_ENGINE=openai requested but OPENAI_API_KEY missing")
+
+    if tts_choice in ("cloud", "elevenlabs"):
+        eleven_key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+        if eleven_key:
+            try:
+                from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
+
+                return ElevenLabsTTSService(
+                    api_key=eleven_key,
+                    voice_id=os.environ.get(
+                        "ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM"
+                    ),
+                )
+            except Exception as e:
+                logger.warning(f"ElevenLabs TTS unavailable: {e}")
+
+    if tts_choice in ("cloud", "cartesia"):
+        cartesia_key = os.environ.get("CARTESIA_API_KEY", "").strip()
+        if cartesia_key:
+            try:
+                from pipecat.services.cartesia.tts import CartesiaTTSService
+
+                return CartesiaTTSService(
+                    api_key=cartesia_key,
+                    voice_id=os.environ.get(
+                        "CARTESIA_VOICE_ID", "79a125e8-cd45-4c13-8a67-188112f4dd22"
+                    ),
+                )
+            except Exception as e:
+                logger.warning(f"Cartesia TTS unavailable: {e}")
+
+    if CLOUD_PROVIDERS_ONLY:
+        openai_key = _resolve_openai_api_key()
+        if openai_key:
+            return OpenAITTSService(
+                api_key=openai_key,
+                settings=OpenAITTSService.Settings(
+                    voice=os.environ.get("OPENAI_TTS_VOICE", "nova"),
+                    model=os.environ.get("OPENAI_TTS_MODEL", "tts-1"),
+                ),
+            )
+        raise RuntimeError(
+            "CLOUD_PROVIDERS_ONLY=1 requested, but no cloud TTS key found."
+        )
+
     return PocketTTSService(
         temp=float(os.environ.get("HERMES_TTS_TEMP", "0.9")),
         settings=PocketTTSService.Settings(voice=VOICE, language=Language.EN),
@@ -1450,7 +2181,7 @@ def build_pipeline(transport_in, transport_out):
     bridge.sleep_processor = sleep_proc
     user_params = LLMUserAggregatorParams(
         vad_analyzer=SileroVADAnalyzer(
-            sample_rate=16000, params=VADParams(stop_secs=0.6)
+            sample_rate=16000, params=VADParams(stop_secs=VAD_STOP_SECS)
         )
         # Default turn strategies: VAD + transcription start,
         # TurnAnalyzerUserTurnStopStrategy(LocalSmartTurnAnalyzerV3) stop.

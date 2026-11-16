@@ -195,7 +195,7 @@ def build_mobile_pipeline(transport: SmallWebRTCTransport, session_id: str):
     bridge.sleep_processor = sleep_proc
     user_params = LLMUserAggregatorParams(
         vad_analyzer=SileroVADAnalyzer(
-            sample_rate=16000, params=VADParams(stop_secs=0.6)
+            sample_rate=16000, params=VADParams(stop_secs=hv.VAD_STOP_SECS)
         )
     )
     aggregators = LLMContextAggregatorPair(context, user_params=user_params)
