@@ -1,8 +1,17 @@
 /* Vibherpunk Audio — shell cache only. API/WebRTC traffic is never cached.
    STANDING RULE: any change under client/ MUST bump CACHE below, or
    installed devices keep serving the stale shell (see RUNBOOK-mobile.md). */
-const CACHE = "vibherpunk-audio-v14";
-const SHELL = ["/", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
+const CACHE = "vibherpunk-audio-v17";
+const SHELL = [
+  "/",
+  "/manifest.webmanifest",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/mouth-x.jpg",
+  "/mouth-b.jpg",
+  "/mouth-c.jpg",
+  "/mouth-d.jpg",
+];
 
 self.addEventListener("install", (ev) => {
   ev.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

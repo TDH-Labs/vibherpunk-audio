@@ -76,7 +76,7 @@
   }
 
   /* Animated avatar: one ambient generated loop of the dog in a round
-     stage. It does not follow the conversation (Adam, 2026-11-06) — it
+     stage. It does not follow the conversation (owner, 2026-11-06) — it
      just loops. The still portrait is the base layer, so any failure
      to load the clip falls back to the still dog. */
   .avatar-stage {
@@ -86,8 +86,9 @@
     border-radius: 50%;
     overflow: hidden;
     flex-shrink: 0;
+    --listen-glow: 0;
     box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.28), 0 24px 48px -12px rgba(0, 0, 0, 0.55);
-    transition: box-shadow 300ms ease;
+    transition: box-shadow 120ms ease-out;
   }
 
   .avatar-layer {
@@ -103,15 +104,55 @@
     transition: opacity 900ms ease;
   }
 
+  /* Client-side playback-locked PCM-RMS loudness lip-sync sprites.
+     Layered over the ambient idle loop while speaking; fades back on silence. */
+  .lipsync-layer {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 150ms ease;
+  }
+
+  .lipsync-layer.speaking {
+    opacity: 1;
+    transition: opacity 60ms ease-out;
+  }
+
+  .mouth-sprite {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .mouth-sprite.active {
+    opacity: 1;
+  }
+
+  /* Live generated face (opt-in FACE_SYNC_ENABLED=1): covers clip and
+     lip-sync layers once frames arrive. */
+  #avatarCanvas {
+    opacity: 0;
+    transition: opacity 600ms ease;
+    pointer-events: none;
+  }
+
+  #avatarCanvas.live {
+    opacity: 1;
+  }
+
   /* One loop, played through an A/B copy pair: the two copies crossfade
      into each other at the loop point, so there is never a jump. */
   .avatar-stage video.pair-loop.active {
     opacity: 1;
   }
 
-  /* Connected: a soft living glow around the ring. */
+  /* Connected: a soft living glow around the ring, amplified by local mic-RMS
+     while listening (suppressed during bot speech). */
   .chassis:has(#status.live) .avatar-stage {
-    box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.34), 0 0 42px rgba(111, 227, 174, 0.45), 0 24px 48px -12px rgba(0, 0, 0, 0.55);
+    box-shadow:
+      0 0 0 calc(5px + var(--listen-glow) * 3px) rgba(255, 255, 255, calc(0.34 + var(--listen-glow) * 0.26)),
+      0 0 calc(42px + var(--listen-glow) * 26px) rgba(111, 227, 174, calc(0.45 + var(--listen-glow) * 0.40)),
+      0 24px 48px -12px rgba(0, 0, 0, 0.55);
   }
 
   /* Thinking or working: warmer ring. */
@@ -515,8 +556,8 @@
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
     }
-    /* Reduced motion: show the still portrait, never the clips. */
-    .avatar-stage video { display: none; }
+    /* Reduced motion: show the still portrait, never the clips or sprite swaps. */
+    .avatar-stage video, .lipsync-layer { display: none; }
   }
 </style>
 </head>
@@ -526,7 +567,14 @@
       <div class="avatar-stage" id="avatarStage">
         <img class="avatar-layer" src="avatar.png" alt="Vibherpunk">
         <video class="avatar-layer pair-loop" id="vidLoopA" src="avatar-silent.mp4" muted playsinline autoplay preload="auto" poster="avatar.png" aria-hidden="true"></video>
-        <video class="avatar-layer pair-loop" id="vidLoopB" src="avatar-silent.mp4" muted playsinline preload="auto" poster="avatar.png" aria-hidden="true"></video>
+        <video class="avatar-layer pair-loop" id="vidLoopB" src="avatar-silent.mp4" muted playsinline autoplay preload="auto" poster="avatar.png" aria-hidden="true"></video>
+        <div class="lipsync-layer" id="lipSyncLayer" aria-hidden="true">
+          <img class="avatar-layer mouth-sprite active" data-mouth="x" src="mouth-x.jpg" alt="" decoding="async">
+          <img class="avatar-layer mouth-sprite" data-mouth="b" src="mouth-b.jpg" alt="" decoding="async">
+          <img class="avatar-layer mouth-sprite" data-mouth="c" src="mouth-c.jpg" alt="" decoding="async">
+          <img class="avatar-layer mouth-sprite" data-mouth="d" src="mouth-d.jpg" alt="" decoding="async">
+        </div>
+        <canvas class="avatar-layer" id="avatarCanvas" width="512" height="512" aria-hidden="true"></canvas>
       </div>
       <h1>Vibherpunk</h1>
       <div class="status-line">
@@ -686,7 +734,7 @@ let serverSpeaking = false;
 let botGain = null;
 
 // ---- animated avatar: one ambient loop of the dog. It does NOT
-// follow the conversation (Adam, 2026-11-06: "just a loop of the
+// follow the conversation (owner, 2026-11-06: "just a loop of the
 // animated dog — don't try to solve speech and responsiveness").
 // The loop plays through an A/B copy pair: the copies crossfade into
 // each other at the loop point, so there is never a jump.
@@ -724,9 +772,192 @@ function makeLoopPair(aId, bId) {
 }
 const loopPair = makeLoopPair("vidLoopA", "vidLoopB");
 const avatarStageEl = $("avatarStage");
-// The avatar no longer reacts to speech. setAvatarMode remains as a
-// no-op because the conversation loop still calls it.
-function setAvatarMode(next) { }
+const lipSyncLayerEl = $("lipSyncLayer");
+const mouthSpriteEls = lipSyncLayerEl
+  ? Object.fromEntries(
+      Array.from(lipSyncLayerEl.querySelectorAll(".mouth-sprite")).map((el) => [el.dataset.mouth, el])
+    )
+  : {};
+
+// ---- client-side playback-locked PCM-RMS loudness lip-sync ----
+// Mirrors the wearable design: -22 dBFS clamped rolling-peak AGC floor,
+// -42/-46 dBFS silence gate hysteresis, 45 ms attack / 85 ms release
+// exponential smoothing, playback-latency ring buffer, and instant close
+// on silence, disconnect, or barge-in.
+const LIPSYNC_CFG = {
+  gateOpenDb: -42,
+  gateCloseDb: -46,
+  agcFloorDb: -22,
+  agcFloorRms: Math.pow(10, -22 / 20),
+  agcDecayS: 2.0,
+  attackTauS: 0.045,
+  releaseTauS: 0.085,
+  thresholds: { x: 0.08, b: 0.30, c: 0.55 },
+};
+
+function rmsToDbfs(rms) {
+  if (!rms || rms <= 1e-6) return -100;
+  return 20 * Math.log10(rms);
+}
+
+function createLipSyncController() {
+  const ring = [];
+  let gateOpen = false;
+  let rollingPeak = LIPSYNC_CFG.agcFloorRms;
+  let env = 0;
+  let activeMouth = "x";
+  let speaking = false;
+  let lastDb = -100;
+  let lastRawRms = 0;
+  let lastStepMs = null;
+
+  // Local mic-RMS listening halo (2 s adaptive noise floor + 150 ms hold,
+  // suppressed whenever bot is speaking to prevent echo flicker).
+  let micNoiseFloor = 0.012;
+  let micHoldUntilMs = 0;
+  let listenGlow = 0;
+
+  function renderDom() {
+    if (!lipSyncLayerEl) return;
+    lipSyncLayerEl.classList.toggle("speaking", speaking);
+    lipSyncLayerEl.dataset.mouth = activeMouth;
+    for (const [letter, el] of Object.entries(mouthSpriteEls)) {
+      el.classList.toggle("active", letter === activeMouth);
+    }
+  }
+
+  function pickMouth(levelEnv) {
+    if (levelEnv < LIPSYNC_CFG.thresholds.x) return "x";
+    if (levelEnv < LIPSYNC_CFG.thresholds.b) return "b";
+    if (levelEnv < LIPSYNC_CFG.thresholds.c) return "c";
+    return "d";
+  }
+
+  function step(rms, dtMs) {
+    const dtS = Math.max(0.001, Math.min(0.25, (dtMs || 16.7) / 1000));
+    const safeRms = Number.isFinite(rms) && rms > 0 ? rms : 0;
+    lastRawRms = safeRms;
+    lastDb = rmsToDbfs(safeRms);
+
+    if (!gateOpen) {
+      if (lastDb >= LIPSYNC_CFG.gateOpenDb) gateOpen = true;
+    } else if (lastDb <= LIPSYNC_CFG.gateCloseDb) {
+      gateOpen = false;
+    }
+
+    const peakDecay = Math.exp(-dtS / LIPSYNC_CFG.agcDecayS);
+    rollingPeak = Math.max(
+      LIPSYNC_CFG.agcFloorRms,
+      Math.max(safeRms, rollingPeak * peakDecay)
+    );
+
+    const target = gateOpen ? Math.min(1, safeRms / rollingPeak) : 0;
+    const tau = target > env ? LIPSYNC_CFG.attackTauS : LIPSYNC_CFG.releaseTauS;
+    const alpha = 1 - Math.exp(-dtS / tau);
+    env += (target - env) * alpha;
+    if (!gateOpen && env < 0.015) env = 0;
+
+    activeMouth = pickMouth(env);
+    speaking = gateOpen || env >= LIPSYNC_CFG.thresholds.x;
+    renderDom();
+    return getState();
+  }
+
+  function pushSample(rms, nowSec, latencySec) {
+    const lat = Math.max(0, Math.min(0.25, latencySec || 0));
+    if (lat <= 0.02) {
+      ring.length = 0;
+      return rms;
+    }
+    ring.push({ playAt: nowSec + lat, rms });
+    if (ring.length > 64) ring.splice(0, ring.length - 64);
+    let selected = 0;
+    while (ring.length && ring[0].playAt <= nowSec) {
+      selected = ring.shift().rms;
+    }
+    return selected;
+  }
+
+  function stepFromClock(rms, nowMs, ctx) {
+    const dtMs = lastStepMs === null ? 16.7 : Math.max(1, nowMs - lastStepMs);
+    lastStepMs = nowMs;
+    let playbackRms = rms;
+    if (ctx && typeof ctx.currentTime === "number") {
+      const outLat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
+      playbackRms = pushSample(rms, ctx.currentTime, outLat);
+    }
+    return step(playbackRms, dtMs);
+  }
+
+  function feedPcm(samples, dtMs) {
+    if (!samples || !samples.length) return step(0, dtMs);
+    let sum = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const v = samples[i];
+      sum += v * v;
+    }
+    return step(Math.sqrt(sum / samples.length), dtMs);
+  }
+
+  function updateListeningHalo(micRms, nowMs, suppress) {
+    if (suppress) {
+      listenGlow = 0;
+      micHoldUntilMs = 0;
+    } else {
+      // 2 s adaptive noise floor tracks quiet ambient room level only.
+      if (micRms < micNoiseFloor * 2.2) {
+        micNoiseFloor = micNoiseFloor * 0.96 + micRms * 0.04;
+      }
+      const floor = Math.max(0.008, micNoiseFloor);
+      const above = micRms > floor * 2.4 && micRms > 0.02;
+      if (above) {
+        micHoldUntilMs = nowMs + 150;
+      }
+      const target = (above || nowMs < micHoldUntilMs)
+        ? Math.min(1, Math.max(0.25, (micRms - floor) / 0.12))
+        : 0;
+      listenGlow += (target - listenGlow) * (target > listenGlow ? 0.35 : 0.18);
+      if (listenGlow < 0.01) listenGlow = 0;
+    }
+    if (avatarStageEl) {
+      avatarStageEl.style.setProperty("--listen-glow", listenGlow.toFixed(3));
+    }
+  }
+
+  function reset() {
+    ring.length = 0;
+    gateOpen = false;
+    rollingPeak = LIPSYNC_CFG.agcFloorRms;
+    env = 0;
+    activeMouth = "x";
+    speaking = false;
+    lastDb = -100;
+    lastRawRms = 0;
+    lastStepMs = null;
+    listenGlow = 0;
+    micHoldUntilMs = 0;
+    if (avatarStageEl) avatarStageEl.style.setProperty("--listen-glow", "0");
+    renderDom();
+  }
+
+  function getState() {
+    return {
+      mouth: activeMouth,
+      speaking,
+      gateOpen,
+      env: Number(env.toFixed(4)),
+      dbfs: Number(lastDb.toFixed(1)),
+      rawRms: Number(lastRawRms.toFixed(5)),
+      rollingPeakDb: Number(rmsToDbfs(rollingPeak).toFixed(1)),
+      listenGlow: Number(listenGlow.toFixed(3)),
+    };
+  }
+
+  renderDom();
+  return { step, stepFromClock, feedPcm, updateListeningHalo, reset, getState };
+}
+
+const lipSync = createLipSyncController();
 // Autoplay can be blocked on the phone (data saver / battery saver),
 // which leaves the clip parked on its poster with a play button. Any
 // tap on the page, and every Talk tap, kicks the loop directly.
@@ -786,12 +1017,21 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-function level(analyser, buf) {
+function level(analyser, floatBuf, byteBuf) {
   if (!analyser) return 0;
-  analyser.getByteTimeDomainData(buf);
+  if (typeof analyser.getFloatTimeDomainData === "function" && floatBuf) {
+    analyser.getFloatTimeDomainData(floatBuf);
+    let sum = 0;
+    for (let i = 0; i < floatBuf.length; i++) {
+      const v = floatBuf[i];
+      sum += v * v;
+    }
+    return Math.sqrt(sum / floatBuf.length);
+  }
+  analyser.getByteTimeDomainData(byteBuf);
   let sum = 0;
-  for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
-  return Math.sqrt(sum / buf.length);
+  for (let i = 0; i < byteBuf.length; i++) { const v = (byteBuf[i] - 128) / 128; sum += v * v; }
+  return Math.sqrt(sum / byteBuf.length);
 }
 function formatDb(rms) {
   if (rms < 0.001) return "-∞ dB";
@@ -804,15 +1044,20 @@ function formatClock(ms) {
   const secs = (totalSec % 60).toFixed(1).padStart(4, "0");
   return mins + ":" + secs;
 }
-const micBuf = new Uint8Array(2048), botBuf = new Uint8Array(2048);
+const micFloatBuf = new Float32Array(1024), botFloatBuf = new Float32Array(1024);
+const micBuf = new Uint8Array(1024), botBuf = new Uint8Array(1024);
 
 function meterLoop() {
-  const mic = level(micAnalyser, micBuf), bot = level(botAnalyser, botBuf);
+  const mic = level(micAnalyser, micFloatBuf, micBuf);
+  const bot = level(botAnalyser, botFloatBuf, botBuf);
   $("micMeter").style.width = Math.min(100, mic * 220) + "%";
   $("botMeter").style.width = Math.min(100, bot * 220) + "%";
   if (micDbEl) micDbEl.textContent = formatDb(mic);
   if (botDbEl) botDbEl.textContent = formatDb(bot);
   const now = performance.now();
+  const lipState = lipSync.stepFromClock(bot, now, audioCtx);
+  const isConnected = !!(pc && pc.connectionState === "connected");
+  lipSync.updateListeningHalo(mic, now, !isConnected || muted || serverSpeaking || lipState.speaking);
   if (waveBars.length) {
     const energy = Math.min(1, Math.max(mic, bot) * 4.5);
     for (let i = 0; i < waveBars.length; i++) {
@@ -820,27 +1065,23 @@ function meterLoop() {
       waveBars[i].style.height = Math.round(4 + wave * 14) + "px";
     }
   }
-  if (clockEl && pc && pc.connectionState === "connected" && debug.marks.pc_connected) {
+  if (clockEl && isConnected && debug.marks.pc_connected) {
     clockEl.textContent = formatClock(now - debug.marks.pc_connected);
   }
   if (mic > 0.04) lastMicSpeechAt = now;
   const wasSpeaking = botSpeaking;
-  botSpeaking = bot > 0.02;
+  botSpeaking = lipState.speaking || bot > 0.02;
   if (botSpeaking) lastBotAudioAt = now;
   if (botSpeaking && !wasSpeaking && !debug.firstRemoteAudioAt) {
     debug.firstRemoteAudioAt = now; mark("first_remote_audio");
     debug.speechEndBeforeReply = lastMicSpeechAt;
   }
-  if (pc && pc.connectionState === "connected") {
+  if (isConnected) {
     if (botSpeaking || serverSpeaking) setStatus("Vibherpunk is speaking", "live");
     else if (jobRunning) setStatus("Vibherpunk is working…", "busy");
     else if (now - lastMicSpeechAt < 1200 && lastMicSpeechAt > 0) setStatus("Listening — you are speaking", "live");
     else if (lastMicSpeechAt > 0 && now - lastMicSpeechAt >= 1200 && !botSpeaking && debug.lastUserTurnAt && now - debug.lastUserTurnAt < 6000) setStatus("Thinking…", "busy");
     else setStatus("Listening", "live");
-    // Face follows the conversation: talking while she speaks (the
-    // server flag covers the whole utterance; the 500 ms audio tail
-    // keeps the mode from flapping at phrase boundaries).
-    setAvatarMode(serverSpeaking || now - lastBotAudioAt < 500 ? "talking" : "silent");
   }
   rafId = requestAnimationFrame(meterLoop);
 }
@@ -892,6 +1133,7 @@ async function connect() {
         if (msg.label === "rtvi-ai") {
           if (msg.type === "bot-started-speaking") serverSpeaking = true;
           if (msg.type === "bot-stopped-speaking") serverSpeaking = false;
+          if (msg.type === "user-started-speaking") { serverSpeaking = false; lipSync.reset(); }
           if (msg.type === "user-stopped-speaking") debug.lastUserTurnAt = performance.now();
           if (msg.type === "user-transcription" && msg.data && msg.data.final) { const t = msg.data.text.trim(); logLine("YOU // " + t); captionEl.textContent = "You: " + t; }
           if (msg.type === "bot-transcription" && msg.data) { const t = msg.data.text.trim(); logLine("VBP // " + t); captionEl.textContent = t; }
@@ -908,6 +1150,7 @@ async function connect() {
       }
       audioCtx.resume().catch(() => {});
       botAnalyser = audioCtx.createAnalyser();
+      botAnalyser.fftSize = 1024;
       const src = audioCtx.createMediaStreamSource(remoteStream);
       src.connect(botAnalyser);
       try {
@@ -962,6 +1205,7 @@ async function connect() {
     };
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     micAnalyser = audioCtx.createAnalyser();
+    micAnalyser.fftSize = 1024;
     audioCtx.createMediaStreamSource(localStream).connect(micAnalyser);
     cancelAnimationFrame(rafId); meterLoop();
 
@@ -1009,7 +1253,8 @@ function teardownUi() {
   if (waveBars.length) waveBars.forEach((b) => { b.style.height = "4px"; });
   setStatus("Disconnected", "");
   serverSpeaking = false;
-  setAvatarMode("silent");
+  botSpeaking = false;
+  lipSync.reset();
 }
 
 function disconnect() {
@@ -1032,9 +1277,9 @@ muteBtn.addEventListener("click", () => {
   muteBtn.setAttribute("aria-pressed", String(muted));
 });
 
-// Debug/test handle: lets the headless acceptance driver observe timings.
+// Debug/test handle: lets the headless acceptance driver observe timings and lip-sync state.
 window.hermesVoice = {
-  connect, disconnect, debug,
+  connect, disconnect, debug, lipSync,
   get pc() { return pc; },
   get state() { return pc ? pc.connectionState : "none"; },
   get remoteStream() { return remoteStream; },
@@ -1055,6 +1300,68 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
   });
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
+</script>
+<script>
+// Live generated face (opt-in FACE_SYNC_ENABLED=1): connects to :8444/avatar
+// only when the server enables face sync or ?face_sync=1 is passed. Under the
+// default FACE_SYNC_ENABLED=0, client-side PCM-RMS lip-sync drives the avatar
+// directly with zero background WebSocket retries.
+(function () {
+  const canvas = document.getElementById("avatarCanvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const queue = [];
+  let live = false;
+  function startFaceStream() {
+    setInterval(() => {
+      if (!queue.length) return;
+      const bmp = queue[queue.length - 1];
+      for (const stale of queue) {
+        if (stale !== bmp && stale.close) stale.close();
+      }
+      queue.length = 0;
+      ctx.drawImage(bmp, 0, 0, 512, 512);
+      if (bmp.close) bmp.close();
+      if (!live) { live = true; canvas.classList.add("live"); }
+    }, 40);
+    function connectFace() {
+      let ws;
+      try {
+        ws = new WebSocket(
+          "wss://" + location.hostname + ":8444/avatar?face=vibherpunk");
+      } catch (e) {
+        setTimeout(connectFace, 5000);
+        return;
+      }
+      ws.binaryType = "arraybuffer";
+      ws.onmessage = async (ev) => {
+        const buf = new Uint8Array(ev.data);
+        if (buf[0] !== 0x46) return; // 'F'
+        try {
+          const bmp = await createImageBitmap(
+            new Blob([buf.slice(1)], { type: "image/jpeg" }));
+          queue.push(bmp);
+          if (queue.length > 5) {
+            const stale = queue.splice(0, queue.length - 5);
+            for (const s of stale) { if (s.close) s.close(); }
+          }
+        } catch (e) { /* drop bad frame */ }
+      };
+      ws.onclose = () => setTimeout(connectFace, 3000);
+      ws.onerror = () => { try { ws.close(); } catch (e) {} };
+    }
+    connectFace();
+  }
+  const forceOn = new URLSearchParams(location.search).get("face_sync") === "1";
+  if (forceOn) {
+    startFaceStream();
+    return;
+  }
+  fetch("/api/client-config")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((cfg) => { if (cfg && cfg.face_sync_enabled) startFaceStream(); })
+    .catch(() => {});
+})();
 </script>
 </body>
 </html>
