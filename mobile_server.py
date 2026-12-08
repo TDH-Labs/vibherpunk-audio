@@ -26,7 +26,7 @@ Access control: tailnet membership PLUS a shared token (MOBILE_ACCESS_TOKEN,
 loaded by run_mobile.sh from ~/.gemini/antigravity/voice/mobile-voice-token;
 never printed). The token gates /api/offer (POST+PATCH) and /api/session.
 
-Run (from /Users/ai/workspace/hermes-voice):  ./run_mobile.sh
+Run (from the project root):  ./run_mobile.sh
 """
 import os
 
@@ -44,6 +44,7 @@ import hmac
 import io
 import json
 import re
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -60,11 +61,13 @@ from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import (
     InputAudioRawFrame,
     InputImageRawFrame,
+    InterruptionFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     TextFrame,
     TTSAudioRawFrame,
+    TTSStoppedFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.pipeline.pipeline import Pipeline
@@ -332,6 +335,71 @@ def _frame_to_jpeg512(frame: InputImageRawFrame) -> bytes | None:
     return buf.getvalue()
 
 
+class AudioLevelTap(FrameProcessor):
+    """Zero-latency outgoing TTS PCM-RMS telemetry tap over the WebRTC data channel.
+
+    Pushes every frame downstream before computing RMS so audio latency is untouched.
+    Gives WebKit/Safari clients (where MediaStreamAudioSourceNode on WebRTC remote
+    tracks can read silence) the exact 24 kHz int16 PCM loudness envelope for lip-sync.
+    """
+
+    def __init__(self, notify=None, window_sec: float = 0.04, **kwargs):
+        super().__init__(**kwargs)
+        self._notify = notify
+        self._window_sec = window_sec
+        self._sum_sq = 0.0
+        self._samples = 0
+        self._speaking = False
+
+    def _emit(self, rms: float, final: bool = False):
+        if self._notify is None:
+            return
+        msg = {"type": "audio_rms", "rms": round(float(rms), 5)}
+        if final:
+            msg["final"] = True
+        try:
+            self._notify(msg)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"audio_rms notify failed: {exc}")
+
+    def _reset(self, send_zero: bool = False):
+        self._sum_sq = 0.0
+        self._samples = 0
+        if send_zero and self._speaking:
+            self._speaking = False
+            self._emit(0.0, final=True)
+
+    async def process_frame(self, frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)
+        if direction != FrameDirection.DOWNSTREAM:
+            return
+        if isinstance(frame, InterruptionFrame):
+            self._reset(send_zero=True)
+        elif isinstance(frame, TTSStoppedFrame):
+            if self._samples > 0:
+                rms = float(np.sqrt(self._sum_sq / self._samples)) / 32768.0
+                self._emit(rms)
+            self._reset(send_zero=True)
+        elif isinstance(frame, TTSAudioRawFrame):
+            raw = frame.audio
+            if not raw or len(raw) < 2:
+                return
+            pcm = np.frombuffer(raw[: len(raw) - (len(raw) % 2)], dtype=np.int16)
+            if pcm.size == 0:
+                return
+            self._speaking = True
+            self._sum_sq += float(np.dot(pcm.astype(np.float64), pcm.astype(np.float64)))
+            self._samples += int(pcm.size)
+            sr = frame.sample_rate or 24000
+            target_samples = max(1, int(sr * self._window_sec))
+            if self._samples >= target_samples:
+                rms = float(np.sqrt(self._sum_sq / self._samples)) / 32768.0
+                self._sum_sq = 0.0
+                self._samples = 0
+                self._emit(rms)
+
+
 class UserMediaForwardTap(FrameProcessor):
     """Pass-through: forwards the user's mic PCM and camera frames to the
     face service for interactive avatar conditioning."""
@@ -527,6 +595,7 @@ def build_mobile_pipeline(
                     device_id="pwa",
                 ),
                 hv.TextTap(hv.SESSION, **tap_kw),
+                AudioLevelTap(notify=bridge._push),
                 viseme_mod.VisemeTap(notify=bridge._push),
                 hv.SoundTap(hv.SESSION),
                 transport.output(),
@@ -558,6 +627,7 @@ def build_mobile_pipeline(
                 build_avatar_tts(),
                 hv.LeadingSilenceTrimmer(),
                 hv.TrailingSilenceTrimmer(),
+                AudioLevelTap(notify=bridge._push),
                 viseme_mod.VisemeTap(notify=bridge._push),
                 hv.SoundTap(hv.SESSION),
                 transport.output(),
@@ -769,7 +839,27 @@ TURN_SECRET_FILE = (
     if _AGY_TURN_SECRET.exists()
     else Path.home() / ".hermes" / "turn-auth-secret"
 )
-TURN_HOST = os.environ.get("MOBILE_TURN_HOST", "100.75.91.86")
+def _resolve_turn_host() -> str:
+    configured = os.environ.get("MOBILE_TURN_HOST", "").strip()
+    if configured:
+        return configured
+    try:
+        out = subprocess.run(
+            ["tailscale", "ip", "-4"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        if out.returncode == 0:
+            first = next((ln.strip() for ln in out.stdout.splitlines() if ln.strip()), "")
+            if first:
+                return first
+    except Exception:
+        pass
+    return "127.0.0.1"
+
+
+TURN_HOST = _resolve_turn_host()
 TURN_PORT = int(os.environ.get("MOBILE_TURN_PORT", "3478"))
 
 
@@ -882,6 +972,20 @@ async def avatar_speech():
     return FileResponse(
         CLIENT_DIR / "avatar-speech.mp4",
         media_type="video/mp4",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/vibherpunk-{frame}.png")
+async def vibherpunk_sprite(frame: str):
+    if frame not in ("closed", "mid", "wide", "open", "ear-perk"):
+        raise HTTPException(status_code=404, detail="unknown avatar frame")
+    path = CLIENT_DIR / f"vibherpunk-{frame}.png"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="avatar frame missing")
+    return FileResponse(
+        path,
+        media_type="image/png",
         headers={"Cache-Control": "public, max-age=86400"},
     )
 

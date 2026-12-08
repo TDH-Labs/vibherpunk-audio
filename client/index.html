@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#17242c">
+<meta name="theme-color" content="#0b111c">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Vibherpunk Audio">
@@ -17,19 +17,20 @@
 <style>
   :root {
     color-scheme: dark;
-    --surface-bay: #101111;
-    --surface-key: #1b1c1e;
-    --surface-well: #040506;
-    --text-primary: #ffffff;
-    --text-secondary: rgba(255, 255, 255, 0.72);
-    --text-engraved: rgba(255, 255, 255, 0.45);
+    --surface-bg: #0b111c;
+    --surface-bay: #131c2b;
+    --surface-key: #1e293b;
+    --surface-well: #080d16;
+    --text-primary: #f1f5f9;
+    --text-secondary: rgba(241, 245, 249, 0.72);
+    --text-engraved: rgba(241, 245, 249, 0.48);
     --led-crimson: #ff8585;
-    --led-amber: #f5b04b;
+    --led-amber: #ffd166;
     --led-emerald: #6fe3ae;
     --led-cyan: #56c2ff;
-    --led-off: rgba(255, 255, 255, 0.25);
-    --ring-double: rgba(255, 255, 255, 0.08) 0px 1px 0px 0px inset, rgb(27, 28, 30) 0px 0px 0px 1px, rgb(7, 8, 10) 0px 0px 0px 1px inset;
-    --ring-elevated: rgba(255, 255, 255, 0.08) 0px 1px 0px 0px inset, rgb(27, 28, 30) 0px 0px 0px 1px, rgb(7, 8, 10) 0px 0px 0px 1px inset, 0 16px 32px -12px rgba(0, 0, 0, 0.78);
+    --led-off: rgba(241, 245, 249, 0.25);
+    --ring-double: rgba(255, 255, 255, 0.06) 0px 1px 0px 0px inset, rgba(148, 163, 184, 0.16) 0px 0px 0px 1px;
+    --ring-elevated: rgba(255, 255, 255, 0.06) 0px 1px 0px 0px inset, rgba(148, 163, 184, 0.16) 0px 0px 0px 1px, 0 16px 32px -12px rgba(0, 0, 0, 0.65);
     --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
     --font-mono: "Geist Mono", "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
   }
@@ -48,11 +49,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    background:
-      radial-gradient(ellipse 90% 55% at 15% -5%, rgba(246, 178, 132, 0.38) 0%, transparent 60%),
-      radial-gradient(ellipse 80% 50% at 90% 105%, rgba(64, 196, 172, 0.32) 0%, transparent 62%),
-      linear-gradient(165deg, #2b1a24 0%, #17242c 55%, #0e272b 100%);
-    background-attachment: fixed;
+    background: var(--surface-bg);
   }
 
   .chassis {
@@ -71,24 +68,19 @@
     flex-direction: column;
     align-items: center;
     text-align: center;
-    padding-top: 4.5vh;
-    gap: 10px;
+    padding-top: 2.5vh;
+    gap: 8px;
   }
 
-  /* Animated avatar: one ambient generated loop of the dog in a round
-     stage. It does not follow the conversation (owner, 2026-11-06) — it
-     just loops. The still portrait is the base layer, so any failure
-     to load the clip falls back to the still dog. */
+  /* Full-screen solid slate stage matching SenseCAP Watcher and Pixel Watch:
+     transparent portrait rendered directly onto #0b111c with no circle or box seam. */
   .avatar-stage {
     position: relative;
-    width: min(56vw, 216px);
-    height: min(56vw, 216px);
-    border-radius: 50%;
-    overflow: hidden;
+    width: min(60vw, 232px);
+    height: min(60vw, 232px);
     flex-shrink: 0;
+    background: var(--surface-bg);
     --listen-glow: 0;
-    box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.28), 0 24px 48px -12px rgba(0, 0, 0, 0.55);
-    transition: box-shadow 120ms ease-out;
   }
 
   .avatar-layer {
@@ -96,41 +88,27 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
   }
 
-  video.avatar-layer {
-    opacity: 0;
-    transition: opacity 900ms ease;
-  }
-
-  /* Client-side playback-locked PCM-RMS loudness lip-sync sprites.
-     Layered over the ambient idle loop while speaking; fades back on silence. */
-  .lipsync-layer {
-    position: absolute;
-    inset: 0;
-    opacity: 0;
+  .avatar-fallback {
     pointer-events: none;
-    transition: opacity 150ms ease;
+    transition: opacity 120ms ease;
   }
 
-  .lipsync-layer.speaking {
-    opacity: 1;
-    transition: opacity 60ms ease-out;
-  }
-
-  .mouth-sprite {
+  .avatar-stage.canvas-ready .avatar-fallback {
     opacity: 0;
+  }
+
+  #avatarRenderer {
+    display: block;
     pointer-events: none;
   }
 
-  .mouth-sprite.active {
-    opacity: 1;
-  }
-
-  /* Live generated face (opt-in FACE_SYNC_ENABLED=1): covers clip and
-     lip-sync layers once frames arrive. */
+  /* Live generated face (opt-in FACE_SYNC_ENABLED=1): covers canvas renderer
+     once frames arrive. */
   #avatarCanvas {
+    border-radius: 50%;
     opacity: 0;
     transition: opacity 600ms ease;
     pointer-events: none;
@@ -138,26 +116,6 @@
 
   #avatarCanvas.live {
     opacity: 1;
-  }
-
-  /* One loop, played through an A/B copy pair: the two copies crossfade
-     into each other at the loop point, so there is never a jump. */
-  .avatar-stage video.pair-loop.active {
-    opacity: 1;
-  }
-
-  /* Connected: a soft living glow around the ring, amplified by local mic-RMS
-     while listening (suppressed during bot speech). */
-  .chassis:has(#status.live) .avatar-stage {
-    box-shadow:
-      0 0 0 calc(5px + var(--listen-glow) * 3px) rgba(255, 255, 255, calc(0.34 + var(--listen-glow) * 0.26)),
-      0 0 calc(42px + var(--listen-glow) * 26px) rgba(111, 227, 174, calc(0.45 + var(--listen-glow) * 0.40)),
-      0 24px 48px -12px rgba(0, 0, 0, 0.55);
-  }
-
-  /* Thinking or working: warmer ring. */
-  .chassis:has(#status.busy) .avatar-stage {
-    box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.30), 0 0 36px rgba(245, 176, 75, 0.40), 0 24px 48px -12px rgba(0, 0, 0, 0.55);
   }
 
   .hero h1 {
@@ -221,7 +179,7 @@
   /* ---- Access key panel (only shows when a key is needed) ---- */
   #accessPanel {
     order: 2;
-    background: rgba(10, 12, 14, 0.72);
+    background: var(--surface-bay);
     border-radius: 14px;
     padding: 14px 16px;
     display: none;
@@ -275,11 +233,9 @@
     flex-direction: column;
     gap: 12px;
     padding: 14px;
-    background: rgba(10, 14, 16, 0.55);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    background: var(--surface-bay);
     border-radius: 20px;
-    box-shadow: 0 18px 38px -14px rgba(0, 0, 0, 0.6), rgba(255, 255, 255, 0.10) 0px 1px 0px 0px inset;
+    box-shadow: var(--ring-elevated);
   }
 
   .deck-row { display: flex; gap: 10px; }
@@ -360,7 +316,7 @@
   /* ---- Technical drawer: everything else, one tap away ---- */
   .tech-drawer {
     order: 4;
-    background: rgba(7, 9, 11, 0.55);
+    background: var(--surface-bay);
     border-radius: 14px;
     box-shadow: var(--ring-double);
     overflow: hidden;
@@ -556,24 +512,15 @@
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
     }
-    /* Reduced motion: show the still portrait, never the clips or sprite swaps. */
-    .avatar-stage video, .lipsync-layer { display: none; }
   }
 </style>
 </head>
 <body>
   <main class="chassis">
     <section class="hero">
-      <div class="avatar-stage" id="avatarStage">
-        <img class="avatar-layer" src="avatar.png" alt="Vibherpunk">
-        <video class="avatar-layer pair-loop" id="vidLoopA" src="avatar-silent.mp4" muted playsinline autoplay preload="auto" poster="avatar.png" aria-hidden="true"></video>
-        <video class="avatar-layer pair-loop" id="vidLoopB" src="avatar-silent.mp4" muted playsinline autoplay preload="auto" poster="avatar.png" aria-hidden="true"></video>
-        <div class="lipsync-layer" id="lipSyncLayer" aria-hidden="true">
-          <img class="avatar-layer mouth-sprite active" data-mouth="x" src="mouth-x.jpg" alt="" decoding="async">
-          <img class="avatar-layer mouth-sprite" data-mouth="b" src="mouth-b.jpg" alt="" decoding="async">
-          <img class="avatar-layer mouth-sprite" data-mouth="c" src="mouth-c.jpg" alt="" decoding="async">
-          <img class="avatar-layer mouth-sprite" data-mouth="d" src="mouth-d.jpg" alt="" decoding="async">
-        </div>
+      <div class="avatar-stage" id="avatarStage" data-frame="closed" data-speaking="false">
+        <img class="avatar-layer avatar-fallback" id="avatarFallback" src="vibherpunk-closed.png" alt="Vibherpunk">
+        <canvas class="avatar-layer" id="avatarRenderer" width="512" height="512" aria-hidden="true"></canvas>
         <canvas class="avatar-layer" id="avatarCanvas" width="512" height="512" aria-hidden="true"></canvas>
       </div>
       <h1>Vibherpunk</h1>
@@ -581,7 +528,7 @@
         <span class="signal-led" aria-hidden="true"></span>
         <div id="status">Disconnected</div>
       </div>
-      <p class="caption" id="caption">Tap “Talk” and just speak — she listens, answers, and hands real work to her back office on the Mac.</p>
+      <p class="caption" id="caption">Tap “Talk” and just speak — she listens, answers, and hands real work to her back office.</p>
     </section>
 
     <section id="accessPanel" aria-label="Access Key Configuration">
@@ -637,7 +584,7 @@
         </section>
 
         <footer class="footer-bar">
-          <p class="note">Background jobs continue on the Mac Studio if you disconnect; held outcomes play first on reconnect. Keep this screen active during live voice turns on iOS.</p>
+          <p class="note">Background jobs continue on the host if you disconnect; held outcomes play first on reconnect. Keep this screen active during live voice turns on iOS.</p>
           <button id="accessBtn" class="linkBtn" type="button">Access Key</button>
         </footer>
       </div>
@@ -727,155 +674,155 @@ refreshAccessUi();
 let pc = null, localStream = null, remoteStream = null;
 let pcId = null, iceBuffer = [];
 let audioCtx = null, micAnalyser = null, botAnalyser = null, rafId = null;
+let micSource = null, botSource = null;
 let lastMicSpeechAt = 0, botSpeaking = false, jobRunning = false;
 let lastBotAudioAt = 0;
 let muted = false;
 let serverSpeaking = false;
-let botGain = null;
+let botGain = null, botGainActive = false, lastLocalAudioAt = 0;
+let serverAudioRms = 0, serverAudioRmsAt = 0;
 
-// ---- animated avatar: one ambient loop of the dog. It does NOT
-// follow the conversation (owner, 2026-11-06: "just a loop of the
-// animated dog — don't try to solve speech and responsiveness").
-// The loop plays through an A/B copy pair: the copies crossfade into
-// each other at the loop point, so there is never a jump.
-function makeLoopPair(aId, bId) {
-  const vids = [$(aId), $(bId)].filter(Boolean);
-  if (vids.length !== 2) return null;
-  const pair = { vids, active: 0, fading: false };
-  const FADE_S = 0.9;
-  vids[0].classList.add("active");
-  function tick() {
-    if (pair.fading) return;
-    const cur = vids[pair.active], nxt = vids[1 - pair.active];
-    if (!cur.duration || cur.currentTime < cur.duration - FADE_S - 0.05) return;
-    pair.fading = true;
-    nxt.currentTime = 0;
-    nxt.play().catch(() => {});
-    nxt.classList.add("active");
-    cur.classList.remove("active");
-    setTimeout(() => {
-      cur.pause();
-      pair.active = 1 - pair.active;
-      pair.fading = false;
-    }, FADE_S * 1000);
-  }
-  vids.forEach((v) => {
-    v.addEventListener("timeupdate", tick);
-    // A copy that cannot load hides itself; the still portrait stays beneath.
-    v.addEventListener("error", () => { v.style.display = "none"; }, true);
-  });
-  pair.kick = () => {
-    const cur = vids[pair.active];
-    if (cur && cur.paused) cur.play().catch(() => {});
-  };
-  return pair;
-}
-const loopPair = makeLoopPair("vidLoopA", "vidLoopB");
 const avatarStageEl = $("avatarStage");
-const lipSyncLayerEl = $("lipSyncLayer");
-const mouthSpriteEls = lipSyncLayerEl
-  ? Object.fromEntries(
-      Array.from(lipSyncLayerEl.querySelectorAll(".mouth-sprite")).map((el) => [el.dataset.mouth, el])
-    )
-  : {};
+const avatarRendererEl = $("avatarRenderer");
 
 // ---- client-side playback-locked PCM-RMS loudness lip-sync ----
-// Mirrors the wearable design: -22 dBFS clamped rolling-peak AGC floor,
-// -42/-46 dBFS silence gate hysteresis, 45 ms attack / 85 ms release
-// exponential smoothing, playback-latency ring buffer, and instant close
-// on silence, disconnect, or barge-in.
+// Shared with Pixel Watch PlaybackLipSyncEngine & MicReactiveEngine:
+// -22 dBFS clamped rolling-peak AGC floor (6 dB/s decay), -42/-46 dBFS
+// silence gate hysteresis, linear RMS normalization across closed/mid/wide/open
+// (0.08 / 0.38 / 0.72), 45 ms attack / 90 ms release smoothing, stalled-clock-safe
+// latency compensation, and instant atomic close on silence, disconnect, or barge-in.
 const LIPSYNC_CFG = {
   gateOpenDb: -42,
   gateCloseDb: -46,
   agcFloorDb: -22,
   agcFloorRms: Math.pow(10, -22 / 20),
-  agcDecayS: 2.0,
+  agcDecayDbPerSec: 6.0,
   attackTauS: 0.045,
-  releaseTauS: 0.085,
-  thresholds: { x: 0.08, b: 0.30, c: 0.55 },
+  releaseTauS: 0.090,
+  thresholds: { closed: 0.08, mid: 0.38, wide: 0.72 },
+};
+
+const FRAME_TO_LEGACY_MOUTH = {
+  closed: "x",
+  mid: "b",
+  wide: "c",
+  open: "d",
 };
 
 function rmsToDbfs(rms) {
-  if (!rms || rms <= 1e-6) return -100;
-  return 20 * Math.log10(rms);
+  if (!rms || rms <= 1e-6) return -120;
+  return Math.max(-120, 20 * Math.log10(rms));
+}
+
+function dbfsToRms(dbfs) {
+  return Math.max(1e-6, Math.pow(10, dbfs / 20));
 }
 
 function createLipSyncController() {
   const ring = [];
   let gateOpen = false;
-  let rollingPeak = LIPSYNC_CFG.agcFloorRms;
+  let rollingPeakDb = LIPSYNC_CFG.agcFloorDb;
   let env = 0;
-  let activeMouth = "x";
+  let activeFrame = "closed";
   let speaking = false;
-  let lastDb = -100;
+  let lastDb = -120;
   let lastRawRms = 0;
   let lastStepMs = null;
+  let lastDeliveredRms = 0;
+  let lastCtxTime = -1;
+  let stalledCtxTicks = 0;
+  let rmsSource = "none";
 
-  // Local mic-RMS listening halo (2 s adaptive noise floor + 150 ms hold,
-  // suppressed whenever bot is speaking to prevent echo flicker).
+  // Local mic-RMS listening halo & ear-perk (2 s adaptive noise floor + 150 ms hold,
+  // suppressed strictly to 0/false whenever bot is speaking to prevent echo flicker).
   let micNoiseFloor = 0.012;
   let micHoldUntilMs = 0;
   let listenGlow = 0;
+  let earPerk = false;
 
-  function renderDom() {
-    if (!lipSyncLayerEl) return;
-    lipSyncLayerEl.classList.toggle("speaking", speaking);
-    lipSyncLayerEl.dataset.mouth = activeMouth;
-    for (const [letter, el] of Object.entries(mouthSpriteEls)) {
-      el.classList.toggle("active", letter === activeMouth);
-    }
+  function pickFrame(levelEnv) {
+    if (!gateOpen && levelEnv < LIPSYNC_CFG.thresholds.closed) return "closed";
+    if (levelEnv < LIPSYNC_CFG.thresholds.closed) return "closed";
+    if (levelEnv < LIPSYNC_CFG.thresholds.mid) return "mid";
+    if (levelEnv < LIPSYNC_CFG.thresholds.wide) return "wide";
+    return "open";
   }
 
-  function pickMouth(levelEnv) {
-    if (levelEnv < LIPSYNC_CFG.thresholds.x) return "x";
-    if (levelEnv < LIPSYNC_CFG.thresholds.b) return "b";
-    if (levelEnv < LIPSYNC_CFG.thresholds.c) return "c";
-    return "d";
+  function resolveVisualFrame() {
+    if (speaking) return activeFrame;
+    if (earPerk) return "ear-perk";
+    return "closed";
+  }
+
+  function syncDom() {
+    if (!avatarStageEl) return;
+    avatarStageEl.dataset.frame = resolveVisualFrame();
+    avatarStageEl.dataset.speaking = String(speaking);
+    avatarStageEl.style.setProperty("--listen-glow", listenGlow.toFixed(3));
   }
 
   function step(rms, dtMs) {
-    const dtS = Math.max(0.001, Math.min(0.25, (dtMs || 16.7) / 1000));
+    const dtS = Math.max(0.001, Math.min(0.2, (dtMs || 16.7) / 1000));
     const safeRms = Number.isFinite(rms) && rms > 0 ? rms : 0;
     lastRawRms = safeRms;
     lastDb = rmsToDbfs(safeRms);
 
+    const decayedPeakDb = rollingPeakDb - LIPSYNC_CFG.agcDecayDbPerSec * dtS;
+    rollingPeakDb = Math.max(LIPSYNC_CFG.agcFloorDb, Math.max(lastDb, decayedPeakDb));
+
     if (!gateOpen) {
       if (lastDb >= LIPSYNC_CFG.gateOpenDb) gateOpen = true;
-    } else if (lastDb <= LIPSYNC_CFG.gateCloseDb) {
+    } else if (lastDb < LIPSYNC_CFG.gateCloseDb) {
       gateOpen = false;
     }
 
-    const peakDecay = Math.exp(-dtS / LIPSYNC_CFG.agcDecayS);
-    rollingPeak = Math.max(
-      LIPSYNC_CFG.agcFloorRms,
-      Math.max(safeRms, rollingPeak * peakDecay)
-    );
-
-    const target = gateOpen ? Math.min(1, safeRms / rollingPeak) : 0;
+    const peakRms = dbfsToRms(rollingPeakDb);
+    const target = gateOpen ? Math.min(1, safeRms / peakRms) : 0;
     const tau = target > env ? LIPSYNC_CFG.attackTauS : LIPSYNC_CFG.releaseTauS;
     const alpha = 1 - Math.exp(-dtS / tau);
-    env += (target - env) * alpha;
+    env = Math.max(0, Math.min(1, env + (target - env) * alpha));
     if (!gateOpen && env < 0.015) env = 0;
 
-    activeMouth = pickMouth(env);
-    speaking = gateOpen || env >= LIPSYNC_CFG.thresholds.x;
-    renderDom();
+    activeFrame = pickFrame(env);
+    speaking = gateOpen || env >= LIPSYNC_CFG.thresholds.closed;
+    if (speaking) {
+      listenGlow = 0;
+      earPerk = false;
+      micHoldUntilMs = 0;
+    }
+    syncDom();
     return getState();
   }
 
-  function pushSample(rms, nowSec, latencySec) {
+  function pushSample(rms, nowSec, latencySec, ctxRunning) {
     const lat = Math.max(0, Math.min(0.25, latencySec || 0));
-    if (lat <= 0.02) {
+    if (!ctxRunning || lat <= 0.02 || !Number.isFinite(nowSec)) {
       ring.length = 0;
+      lastDeliveredRms = rms;
+      stalledCtxTicks = 0;
       return rms;
+    }
+    if (nowSec === lastCtxTime) {
+      stalledCtxTicks += 1;
+      if (stalledCtxTicks >= 3) {
+        // AudioContext clock stalled (e.g., suspended/backgrounded): bypass delay ring
+        // instead of starving lip-sync at zero.
+        ring.length = 0;
+        lastDeliveredRms = rms;
+        return rms;
+      }
+    } else {
+      stalledCtxTicks = 0;
+      lastCtxTime = nowSec;
     }
     ring.push({ playAt: nowSec + lat, rms });
     if (ring.length > 64) ring.splice(0, ring.length - 64);
-    let selected = 0;
     while (ring.length && ring[0].playAt <= nowSec) {
-      selected = ring.shift().rms;
+      lastDeliveredRms = ring.shift().rms;
     }
-    return selected;
+    // Hold lastDeliveredRms across sub-quantum rAF ticks instead of dropping to 0
+    // and slamming the silence gate shut mid-word.
+    return lastDeliveredRms;
   }
 
   function stepFromClock(rms, nowMs, ctx) {
@@ -883,8 +830,9 @@ function createLipSyncController() {
     lastStepMs = nowMs;
     let playbackRms = rms;
     if (ctx && typeof ctx.currentTime === "number") {
+      const ctxRunning = !ctx.state || ctx.state === "running";
       const outLat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
-      playbackRms = pushSample(rms, ctx.currentTime, outLat);
+      playbackRms = pushSample(rms, ctx.currentTime, outLat, ctxRunning);
     }
     return step(playbackRms, dtMs);
   }
@@ -900,11 +848,11 @@ function createLipSyncController() {
   }
 
   function updateListeningHalo(micRms, nowMs, suppress) {
-    if (suppress) {
+    if (suppress || speaking) {
       listenGlow = 0;
+      earPerk = false;
       micHoldUntilMs = 0;
     } else {
-      // 2 s adaptive noise floor tracks quiet ambient room level only.
       if (micRms < micNoiseFloor * 2.2) {
         micNoiseFloor = micNoiseFloor * 0.96 + micRms * 0.04;
       }
@@ -913,59 +861,254 @@ function createLipSyncController() {
       if (above) {
         micHoldUntilMs = nowMs + 150;
       }
-      const target = (above || nowMs < micHoldUntilMs)
+      const active = above || nowMs < micHoldUntilMs;
+      earPerk = active;
+      const target = active
         ? Math.min(1, Math.max(0.25, (micRms - floor) / 0.12))
         : 0;
       listenGlow += (target - listenGlow) * (target > listenGlow ? 0.35 : 0.18);
       if (listenGlow < 0.01) listenGlow = 0;
     }
-    if (avatarStageEl) {
-      avatarStageEl.style.setProperty("--listen-glow", listenGlow.toFixed(3));
-    }
+    syncDom();
+  }
+
+  function setRmsSource(srcName) {
+    rmsSource = srcName || "none";
   }
 
   function reset() {
     ring.length = 0;
     gateOpen = false;
-    rollingPeak = LIPSYNC_CFG.agcFloorRms;
+    rollingPeakDb = LIPSYNC_CFG.agcFloorDb;
     env = 0;
-    activeMouth = "x";
+    activeFrame = "closed";
     speaking = false;
-    lastDb = -100;
+    lastDb = -120;
     lastRawRms = 0;
     lastStepMs = null;
+    lastDeliveredRms = 0;
+    lastCtxTime = -1;
+    stalledCtxTicks = 0;
     listenGlow = 0;
+    earPerk = false;
     micHoldUntilMs = 0;
-    if (avatarStageEl) avatarStageEl.style.setProperty("--listen-glow", "0");
-    renderDom();
+    syncDom();
   }
 
   function getState() {
     return {
-      mouth: activeMouth,
+      frame: activeFrame,
+      visualFrame: resolveVisualFrame(),
+      mouth: FRAME_TO_LEGACY_MOUTH[activeFrame] || "x",
       speaking,
       gateOpen,
+      earPerk,
       env: Number(env.toFixed(4)),
       dbfs: Number(lastDb.toFixed(1)),
       rawRms: Number(lastRawRms.toFixed(5)),
-      rollingPeakDb: Number(rmsToDbfs(rollingPeak).toFixed(1)),
+      rollingPeakDb: Number(rollingPeakDb.toFixed(1)),
       listenGlow: Number(listenGlow.toFixed(3)),
+      rmsSource,
     };
   }
 
-  renderDom();
-  return { step, stepFromClock, feedPcm, updateListeningHalo, reset, getState };
+  syncDom();
+  return { step, stepFromClock, feedPcm, updateListeningHalo, setRmsSource, reset, getState };
+}
+
+// ---- SenseCAP Watcher Spring1D + Pixel Watch transparent sprite canvas renderer ----
+const AVATAR_BG_HEX = "#0b111c";
+const AVATAR_HALO_HEX = "#ffd166";
+const AVATAR_FRAME_URLS = {
+  closed: "vibherpunk-closed.png",
+  mid: "vibherpunk-mid.png",
+  wide: "vibherpunk-wide.png",
+  open: "vibherpunk-open.png",
+  "ear-perk": "vibherpunk-ear-perk.png",
+};
+
+function makeSpring1D(initial) {
+  const s = { pos: initial || 0, vel: 0 };
+  s.step = (target, stiffness, damping, dt) => {
+    const force = (target - s.pos) * stiffness - s.vel * damping;
+    s.vel += force * dt;
+    s.pos += s.vel * dt;
+    return s.pos;
+  };
+  return s;
+}
+
+function createAvatarRenderer(canvasEl, stageEl) {
+  const ctx = canvasEl ? canvasEl.getContext("2d") : null;
+  const sprites = {};
+  const loaded = {};
+  let readyCount = 0;
+  let lastRenderMs = null;
+  let elapsedSec = 0;
+  let canvasPainted = false;
+
+  const bobSpring = makeSpring1D(0);
+  const tiltSpring = makeSpring1D(0);
+  const scaleSpring = makeSpring1D(1);
+  const haloSpring = makeSpring1D(0);
+  const auraSpring = makeSpring1D(0);
+
+  if (typeof Image !== "undefined") {
+    for (const [key, url] of Object.entries(AVATAR_FRAME_URLS)) {
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => {
+        loaded[key] = true;
+        readyCount += 1;
+      };
+      img.src = url;
+      sprites[key] = img;
+    }
+  }
+
+  const reducedMotionQuery = typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : null;
+
+  function renderFrame(nowMs, lipState, mode) {
+    if (!ctx || !canvasEl) return;
+    const dt = lastRenderMs === null
+      ? 1 / 60
+      : Math.max(0.001, Math.min(0.05, (nowMs - lastRenderMs) / 1000));
+    lastRenderMs = nowMs;
+    elapsedSec += dt;
+
+    const reduced = !!(reducedMotionQuery && reducedMotionQuery.matches);
+    const speaking = !!(lipState && lipState.speaking);
+    const voiceEnv = lipState ? (lipState.env || 0) : 0;
+    const listenGlow = lipState ? (lipState.listenGlow || 0) : 0;
+    const earPerk = !!(lipState && lipState.earPerk);
+    const thinking = mode === "busy" && !speaking;
+
+    // Watcher-style Spring1D target poses coupled to speech, listening, and thinking.
+    let tBob = Math.sin(elapsedSec * 2.1) * 3.0;
+    let tTilt = Math.sin(elapsedSec * 0.85) * 0.014;
+    let tScale = 1.0 + Math.sin(elapsedSec * 2.1) * 0.004;
+    let tAura = 0;
+    if (speaking) {
+      tBob += Math.sin(elapsedSec * 9.0) * (4.0 * voiceEnv);
+      tTilt += Math.sin(elapsedSec * 3.4) * (0.022 * (0.35 + voiceEnv));
+      tScale = 1.006 + 0.022 * voiceEnv;
+      tAura = 0.35 + 0.65 * voiceEnv;
+    } else if (earPerk) {
+      tBob -= 2.5;
+      tTilt = -0.028;
+      tScale = 1.012;
+    } else if (thinking) {
+      tTilt = 0.045 + Math.sin(elapsedSec * 1.9) * 0.015;
+      tAura = 0.35 + 0.25 * Math.sin(elapsedSec * 3.2);
+    }
+
+    if (reduced) {
+      bobSpring.pos = 0; bobSpring.vel = 0;
+      tiltSpring.pos = 0; tiltSpring.vel = 0;
+      scaleSpring.pos = 1; scaleSpring.vel = 0;
+      haloSpring.pos = speaking ? 0 : listenGlow; haloSpring.vel = 0;
+      auraSpring.pos = 0; auraSpring.vel = 0;
+    } else {
+      bobSpring.step(tBob, 75, 12, dt);
+      tiltSpring.step(tTilt, 70, 12, dt);
+      scaleSpring.step(tScale, 90, 14, dt);
+      haloSpring.step(speaking ? 0 : listenGlow, 180, 18, dt);
+      auraSpring.step(tAura, 65, 11, dt);
+    }
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+
+    // 1. Uniform solid #0B111C full-stage clear (exact Watcher & Watch slate color).
+    ctx.fillStyle = AVATAR_BG_HEX;
+    ctx.fillRect(0, 0, w, h);
+
+    // 2. Subtle ambient aura behind the silhouette while speaking or working (no box edge).
+    if (auraSpring.pos > 0.02) {
+      const grad = ctx.createRadialGradient(cx, cy + 16, 40, cx, cy + 16, 224);
+      const rgb = thinking ? "255, 209, 102" : "111, 227, 174";
+      grad.addColorStop(0, `rgba(${rgb}, ${(0.16 * auraSpring.pos).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // 3. Pixel Watch ListeningHaloView ring (#FFD166) behind the portrait, matching Watch z-order
+    //    so the ring frames the silhouette without crossing over the dog's shoulders.
+    if (haloSpring.pos > 0.015) {
+      ctx.save();
+      ctx.strokeStyle = AVATAR_HALO_HEX;
+      ctx.lineWidth = 6 + 10 * haloSpring.pos;
+      ctx.globalAlpha = Math.min(1, 0.24 + 0.72 * haloSpring.pos);
+      ctx.beginPath();
+      ctx.arc(cx, cy, w * 0.45, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 4. Draw transparent Vibherpunk portrait frame directly on #0B111C.
+    const desiredKey = (lipState && lipState.visualFrame) || "closed";
+    const img = (loaded[desiredKey] && sprites[desiredKey])
+      || (loaded.closed && sprites.closed)
+      || null;
+    if (img) {
+      const drawSize = w * 0.78;
+      const half = drawSize * 0.5;
+      ctx.save();
+      ctx.translate(cx, cy + 4 + bobSpring.pos);
+      ctx.rotate(tiltSpring.pos);
+      ctx.scale(scaleSpring.pos, scaleSpring.pos);
+      ctx.drawImage(img, -half, -half, drawSize, drawSize);
+      ctx.restore();
+
+      // Feather the bottom hemline softly into #0B111C so bobbing never shows a hard edge
+      // without dimming the halo ring outside the portrait's bottom span.
+      const fadeTop = cy + 4 + half - 38;
+      const fadeBot = Math.min(h, cy + 4 + half + 12);
+      const fade = ctx.createLinearGradient(0, fadeTop, 0, fadeBot);
+      fade.addColorStop(0, "rgba(11, 17, 28, 0)");
+      fade.addColorStop(1, "rgba(11, 17, 28, 1)");
+      ctx.fillStyle = fade;
+      ctx.fillRect(cx - half - 8, fadeTop, drawSize + 16, fadeBot - fadeTop);
+
+      if (!canvasPainted) {
+        canvasPainted = true;
+        if (stageEl) stageEl.classList.add("canvas-ready");
+      }
+    }
+  }
+
+  return {
+    renderFrame,
+    get loadedFrames() { return Object.keys(loaded).filter((k) => loaded[k]); },
+    get readyCount() { return readyCount; },
+    get springs() {
+      return {
+        bob: Number(bobSpring.pos.toFixed(3)),
+        tilt: Number(tiltSpring.pos.toFixed(4)),
+        scale: Number(scaleSpring.pos.toFixed(4)),
+        halo: Number(haloSpring.pos.toFixed(3)),
+      };
+    },
+  };
 }
 
 const lipSync = createLipSyncController();
-// Autoplay can be blocked on the phone (data saver / battery saver),
-// which leaves the clip parked on its poster with a play button. Any
-// tap on the page, and every Talk tap, kicks the loop directly.
-function kickAvatarLoop() {
-  if (loopPair) loopPair.kick();
+const avatarRenderer = createAvatarRenderer(avatarRendererEl, avatarStageEl);
+
+function ensureAudioContextUnlocked() {
+  if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  if (audioCtx && audioCtx.state === "suspended") {
+    audioCtx.resume().catch(() => {});
+  }
 }
-document.addEventListener("pointerdown", kickAvatarLoop);
-if (avatarStageEl) avatarStageEl.addEventListener("click", kickAvatarLoop);
+document.addEventListener("pointerdown", ensureAudioContextUnlocked);
 
 // ---- screen wake lock: mobile browsers suspend the page when the screen
 // locks, which kills the WebRTC session mid-conversation. While a session
@@ -1033,6 +1176,31 @@ function level(analyser, floatBuf, byteBuf) {
   for (let i = 0; i < byteBuf.length; i++) { const v = (byteBuf[i] - 128) / 128; sum += v * v; }
   return Math.sqrt(sum / byteBuf.length);
 }
+function getRemoteSsrcAudioLevel() {
+  if (!pc || typeof pc.getReceivers !== "function") return 0;
+  const receivers = pc.getReceivers();
+  for (let i = 0; i < receivers.length; i++) {
+    const r = receivers[i];
+    if (!r.track || r.track.kind !== "audio" || typeof r.getSynchronizationSources !== "function") continue;
+    const sources = r.getSynchronizationSources();
+    if (sources && sources.length && typeof sources[0].audioLevel === "number") {
+      return sources[0].audioLevel;
+    }
+  }
+  return 0;
+}
+function maybeActivateWebAudioGain(localBot) {
+  if (botGainActive || !botSource || !botGain || !audioCtx) return;
+  if (audioCtx.state !== "running" || localBot <= 0.0005) return;
+  // Switch playback to WebAudio GainNode only once AnalyserNode proves live PCM
+  // is flowing through createMediaStreamSource; prevents Safari/WebKit silent audio.
+  try {
+    botSource.connect(botGain);
+    botGain.connect(audioCtx.destination);
+    remoteAudio.muted = true;
+    botGainActive = true;
+  } catch (e) { /* keep plain <audio> playback */ }
+}
 function formatDb(rms) {
   if (rms < 0.001) return "-∞ dB";
   const db = Math.max(-60, Math.min(0, 20 * Math.log10(rms)));
@@ -1048,16 +1216,52 @@ const micFloatBuf = new Float32Array(1024), botFloatBuf = new Float32Array(1024)
 const micBuf = new Uint8Array(1024), botBuf = new Uint8Array(1024);
 
 function meterLoop() {
-  const mic = level(micAnalyser, micFloatBuf, micBuf);
-  const bot = level(botAnalyser, botFloatBuf, botBuf);
+  const now = performance.now();
+  const isConnected = !!(pc && pc.connectionState === "connected");
+  const mic = isConnected ? level(micAnalyser, micFloatBuf, micBuf) : 0;
+  const localBot = isConnected ? level(botAnalyser, botFloatBuf, botBuf) : 0;
+  if (localBot > 0.002) {
+    lastLocalAudioAt = now;
+    maybeActivateWebAudioGain(localBot);
+  }
+  const webAudioFresh = lastLocalAudioAt > 0 && (now - lastLocalAudioAt) < 1500;
+  let bot = localBot;
+  let sourceName = webAudioFresh ? "webaudio" : "none";
+  if (isConnected && localBot <= 0.0005 && !webAudioFresh) {
+    const ssrcLevel = getRemoteSsrcAudioLevel();
+    if (ssrcLevel > 0.0005) {
+      bot = ssrcLevel;
+      sourceName = "webrtc-ssrc";
+    } else if (serverAudioRms > 0.0005 && (now - serverAudioRmsAt) < 220) {
+      bot = serverAudioRms;
+      sourceName = "server-rms";
+    }
+  } else if (localBot > 0.0005) {
+    sourceName = "webaudio";
+  }
+
   $("micMeter").style.width = Math.min(100, mic * 220) + "%";
   $("botMeter").style.width = Math.min(100, bot * 220) + "%";
   if (micDbEl) micDbEl.textContent = formatDb(mic);
   if (botDbEl) botDbEl.textContent = formatDb(bot);
-  const now = performance.now();
-  const lipState = lipSync.stepFromClock(bot, now, audioCtx);
-  const isConnected = !!(pc && pc.connectionState === "connected");
-  lipSync.updateListeningHalo(mic, now, !isConnected || muted || serverSpeaking || lipState.speaking);
+
+  let lipState = lipSync.getState();
+  if (isConnected) {
+    lipSync.setRmsSource(sourceName);
+    lipState = lipSync.stepFromClock(bot, now, sourceName === "webaudio" ? audioCtx : null);
+    lipSync.updateListeningHalo(mic, now, muted || serverSpeaking || lipState.speaking);
+    lipState = lipSync.getState();
+  }
+
+  let visualMode = "idle";
+  if (isConnected) {
+    if (lipState.speaking || bot > 0.02 || serverSpeaking) visualMode = "speaking";
+    else if (jobRunning) visualMode = "busy";
+    else if (lastMicSpeechAt > 0 && now - lastMicSpeechAt >= 1200 && debug.lastUserTurnAt && now - debug.lastUserTurnAt < 6000) visualMode = "busy";
+    else visualMode = "live";
+  }
+  avatarRenderer.renderFrame(now, lipState, visualMode);
+
   if (waveBars.length) {
     const energy = Math.min(1, Math.max(mic, bot) * 4.5);
     for (let i = 0; i < waveBars.length; i++) {
@@ -1085,6 +1289,7 @@ function meterLoop() {
   }
   rafId = requestAnimationFrame(meterLoop);
 }
+rafId = requestAnimationFrame(meterLoop);
 
 async function patchCandidates(cands) {
   if (!pcId || !cands.length) return;
@@ -1100,13 +1305,16 @@ async function patchCandidates(cands) {
 async function connect() {
   if (pc) { disconnect(); return; }
   if (!token()) { setStatus("Missing access token — open the full URL from the runbook", "error"); return; }
-  kickAvatarLoop();
+  // Create and unlock AudioContext synchronously inside the user tap gesture
+  // before any await, so Safari/iOS and Chrome autoplay policies keep it running.
+  ensureAudioContextUnlocked();
   connectBtn.disabled = true;
   setStatus("Connecting…", "busy");
   debug.connectStartedAt = performance.now(); mark("connect_tap");
   logLine("Connecting…");
   try {
     // iOS: start playback inside the tap gesture chain.
+    remoteAudio.muted = false;
     remoteAudio.play().catch(() => {});
     localStream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -1119,11 +1327,25 @@ async function connect() {
     logLine("ICE: " + (iceServers.length ? "relay configured" : "host candidates only"));
     pc = new RTCPeerConnection({ iceServers });
     pcId = null; iceBuffer = [];
+    lastLocalAudioAt = 0;
+    botGainActive = false;
+    serverAudioRms = 0;
+    serverAudioRmsAt = 0;
     localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
     const dc = pc.createDataChannel("pipecat");
     dc.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
+        if (msg.type === "audio_rms") {
+          if (msg.final) {
+            serverAudioRms = 0;
+            serverAudioRmsAt = 0;
+          } else if (typeof msg.rms === "number") {
+            serverAudioRms = Math.max(0, msg.rms);
+            serverAudioRmsAt = performance.now();
+          }
+          return;
+        }
         if (msg.type === "job") {
           jobRunning = msg.status === "running";
           if (msg.status === "running") logLine("Back-office task dispatched.");
@@ -1132,8 +1354,8 @@ async function connect() {
         }
         if (msg.label === "rtvi-ai") {
           if (msg.type === "bot-started-speaking") serverSpeaking = true;
-          if (msg.type === "bot-stopped-speaking") serverSpeaking = false;
-          if (msg.type === "user-started-speaking") { serverSpeaking = false; lipSync.reset(); }
+          if (msg.type === "bot-stopped-speaking") { serverSpeaking = false; serverAudioRms = 0; serverAudioRmsAt = 0; }
+          if (msg.type === "user-started-speaking") { serverSpeaking = false; serverAudioRms = 0; serverAudioRmsAt = 0; lipSync.reset(); }
           if (msg.type === "user-stopped-speaking") debug.lastUserTurnAt = performance.now();
           if (msg.type === "user-transcription" && msg.data && msg.data.final) { const t = msg.data.text.trim(); logLine("YOU // " + t); captionEl.textContent = "You: " + t; }
           if (msg.type === "bot-transcription" && msg.data) { const t = msg.data.text.trim(); logLine("VBP // " + t); captionEl.textContent = t; }
@@ -1142,24 +1364,28 @@ async function connect() {
     };
     pc.ontrack = (ev) => {
       remoteStream = ev.streams[0];
+      const savedVol = parseFloat(localStorage.getItem("hv-volume") || "1.6");
+      remoteAudio.muted = false;
+      remoteAudio.volume = Math.max(0, Math.min(1, savedVol));
       remoteAudio.srcObject = remoteStream;
       remoteAudio.play().catch(() => {});
       logLine("Audio link established.");
-      if (!audioCtx) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      ensureAudioContextUnlocked();
+      if (botSource) { try { botSource.disconnect(); } catch (e) {} botSource = null; }
+      if (botGain) { try { botGain.disconnect(); } catch (e) {} botGain = null; }
+      botGainActive = false;
+      lastLocalAudioAt = 0;
+      if (audioCtx) {
+        botAnalyser = audioCtx.createAnalyser();
+        botAnalyser.fftSize = 1024;
+        // Retain botSource at module scope so Chromium/WebKit cannot GC it mid-call.
+        botSource = audioCtx.createMediaStreamSource(remoteStream);
+        botSource.connect(botAnalyser);
+        try {
+          botGain = audioCtx.createGain();
+          botGain.gain.value = savedVol;
+        } catch (e) { botGain = null; }
       }
-      audioCtx.resume().catch(() => {});
-      botAnalyser = audioCtx.createAnalyser();
-      botAnalyser.fftSize = 1024;
-      const src = audioCtx.createMediaStreamSource(remoteStream);
-      src.connect(botAnalyser);
-      try {
-        botGain = audioCtx.createGain();
-        botGain.gain.value = parseFloat(localStorage.getItem("hv-volume") || "1.6");
-        src.connect(botGain);
-        botGain.connect(audioCtx.destination);
-        remoteAudio.muted = true;
-      } catch (e) { /* gain path unavailable: plain element playback stays */ }
     };
     const candTypes = new Set();
     pc.oniceconnectionstatechange = () => {
@@ -1203,11 +1429,14 @@ async function connect() {
         teardownUi();
       }
     };
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    micAnalyser = audioCtx.createAnalyser();
-    micAnalyser.fftSize = 1024;
-    audioCtx.createMediaStreamSource(localStream).connect(micAnalyser);
-    cancelAnimationFrame(rafId); meterLoop();
+    ensureAudioContextUnlocked();
+    if (micSource) { try { micSource.disconnect(); } catch (e) {} micSource = null; }
+    if (audioCtx) {
+      micAnalyser = audioCtx.createAnalyser();
+      micAnalyser.fftSize = 1024;
+      micSource = audioCtx.createMediaStreamSource(localStream);
+      micSource.connect(micAnalyser);
+    }
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -1243,7 +1472,17 @@ function teardownUi() {
   releaseWakeLock();
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
   if (localStream) { localStream.getTracks().forEach((t) => t.stop()); localStream = null; }
+  if (micSource) { try { micSource.disconnect(); } catch (e) {} micSource = null; }
+  if (botSource) { try { botSource.disconnect(); } catch (e) {} botSource = null; }
+  if (botGain) { try { botGain.disconnect(); } catch (e) {} botGain = null; }
+  micAnalyser = null;
+  botAnalyser = null;
+  botGainActive = false;
+  lastLocalAudioAt = 0;
+  serverAudioRms = 0;
+  serverAudioRmsAt = 0;
   remoteAudio.srcObject = null;
+  remoteAudio.muted = false;
   jobRunning = false;
   connectBtn.textContent = "Tap to talk";
   connectBtn.classList.remove("on");
@@ -1266,7 +1505,9 @@ if (volSliderEl) {
   volSliderEl.value = localStorage.getItem("hv-volume") || "1.6";
   volSliderEl.addEventListener("input", () => {
     localStorage.setItem("hv-volume", volSliderEl.value);
-    if (botGain) botGain.gain.value = parseFloat(volSliderEl.value);
+    const v = parseFloat(volSliderEl.value);
+    if (botGain) botGain.gain.value = v;
+    remoteAudio.volume = Math.max(0, Math.min(1, v));
   });
 }
 connectBtn.addEventListener("click", connect);
@@ -1277,15 +1518,16 @@ muteBtn.addEventListener("click", () => {
   muteBtn.setAttribute("aria-pressed", String(muted));
 });
 
-// Debug/test handle: lets the headless acceptance driver observe timings and lip-sync state.
+// Debug/test handle: lets the headless acceptance driver observe timings, renderer, and lip-sync state.
 window.hermesVoice = {
-  connect, disconnect, debug, lipSync,
+  connect, disconnect, debug, lipSync, renderer: avatarRenderer,
   get pc() { return pc; },
   get state() { return pc ? pc.connectionState : "none"; },
   get remoteStream() { return remoteStream; },
   get localStream() { return localStream; },
   get wakeLock() { return wakeLock; },
   get wakeLockWanted() { return wakeLockWanted; },
+  get botGainActive() { return botGainActive; },
   noteUserTurnEnd() { debug.lastUserTurnAt = performance.now(); },
 };
 

@@ -601,8 +601,14 @@ class TestWebGuiClientLipSync(unittest.TestCase):
         res = subprocess.run(["node", "--check", str(sw_js)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         sw_text = sw_js.read_text(encoding="utf-8")
-        self.assertIn("vibherpunk-audio-v17", sw_text)
-        for sprite in ("/mouth-x.jpg", "/mouth-b.jpg", "/mouth-c.jpg", "/mouth-d.jpg"):
+        self.assertIn("vibherpunk-audio-v18", sw_text)
+        for sprite in (
+            "/vibherpunk-closed.png",
+            "/vibherpunk-mid.png",
+            "/vibherpunk-wide.png",
+            "/vibherpunk-open.png",
+            "/vibherpunk-ear-perk.png",
+        ):
             self.assertIn(sprite, sw_text)
 
         # Extract the main script block from client/index.html and exercise createLipSyncController in Node.
@@ -617,24 +623,14 @@ const html = fs.readFileSync(process.argv[1], "utf8");
 const m = html.match(/const LIPSYNC_CFG =[\s\S]*?function createLipSyncController\(\)[\s\S]*?^\}/m);
 if (!m) { throw new Error("LIPSYNC_CFG / createLipSyncController not found"); }
 
-const sprites = {
-  x: { classes: new Set(["active"]), classList: { toggle(k, v) { v ? this._s.add(k) : this._s.delete(k); } } },
-  b: { classes: new Set(), classList: { toggle(k, v) { v ? this._s.add(k) : this._s.delete(k); } } },
-  c: { classes: new Set(), classList: { toggle(k, v) { v ? this._s.add(k) : this._s.delete(k); } } },
-  d: { classes: new Set(), classList: { toggle(k, v) { v ? this._s.add(k) : this._s.delete(k); } } },
-};
-for (const k of Object.keys(sprites)) sprites[k].classList._s = sprites[k].classes;
-
-const lipSyncLayerEl = {
-  classes: new Set(),
+const avatarStageEl = {
   dataset: {},
-  classList: { toggle(k, v) { v ? lipSyncLayerEl.classes.add(k) : lipSyncLayerEl.classes.delete(k); } },
+  style: { props: {}, setProperty(k, v) { this.props[k] = v; } },
 };
-const avatarStageEl = { style: { props: {}, setProperty(k, v) { this.props[k] = v; } } };
 
 const sandbox = {
   Math, Number, Object, Float32Array,
-  lipSyncLayerEl, mouthSpriteEls: sprites, avatarStageEl,
+  avatarStageEl,
 };
 vm.runInNewContext(m[0] + "\nthis.ctrl = createLipSyncController(); this.cfg = LIPSYNC_CFG;", sandbox);
 const ctrl = sandbox.ctrl;
@@ -642,45 +638,65 @@ const ctrl = sandbox.ctrl;
 // 1. Sub-gate noise (-50 dBFS) keeps mouth closed and AGC floor clamped at -22 dBFS.
 const noiseRms = Math.pow(10, -50 / 20);
 let s = ctrl.step(noiseRms, 20);
-if (s.gateOpen || s.speaking || s.mouth !== "x") throw new Error("Noise opened gate: " + JSON.stringify(s));
-if (Math.abs(s.rollingPeakDb - (-22.0)) > 0.2) throw new Error("AGC floor not clamped at -22 dBFS: " + JSON.stringify(s));
+if (s.gateOpen || s.speaking || s.frame !== "closed" || s.mouth !== "x") {
+  throw new Error("Noise opened gate: " + JSON.stringify(s));
+}
+if (Math.abs(s.rollingPeakDb - (-22.0)) > 0.2) {
+  throw new Error("AGC floor not clamped at -22 dBFS: " + JSON.stringify(s));
+}
 
-// 2. Loud speech (-14 dBFS) opens gate and ramps quickly (45 ms attack) to wide open 'd'.
+// 2. Loud speech (-14 dBFS) opens gate and ramps quickly (45 ms attack) to wide open.
 const loudRms = Math.pow(10, -14 / 20);
 for (let i = 0; i < 6; i++) s = ctrl.step(loudRms, 20);
-if (!s.gateOpen || !s.speaking || s.mouth !== "d") throw new Error("Loud speech did not reach 'd': " + JSON.stringify(s));
-if (!lipSyncLayerEl.classes.has("speaking")) throw new Error("speaking class not set");
+if (!s.gateOpen || !s.speaking || s.frame !== "open" || s.mouth !== "d") {
+  throw new Error("Loud speech did not reach open/'d': " + JSON.stringify(s));
+}
+if (avatarStageEl.dataset.speaking !== "true" || avatarStageEl.dataset.frame !== "open") {
+  throw new Error("Stage dataset not updated: " + JSON.stringify(avatarStageEl.dataset));
+}
 
 // 3. Hysteresis: -44 dBFS (between -42 and -46) keeps gate open while descending.
 const hystRms = Math.pow(10, -44 / 20);
 s = ctrl.step(hystRms, 20);
 if (!s.gateOpen) throw new Error("Hysteresis closed gate prematurely at -44 dBFS: " + JSON.stringify(s));
 
-// 4. Silence (-55 dBFS) closes gate and releases back to 'x'.
+// 4. Silence (-55 dBFS) closes gate and releases back to closed/'x'.
 const silentRms = Math.pow(10, -55 / 20);
 for (let i = 0; i < 20; i++) s = ctrl.step(silentRms, 20);
-if (s.gateOpen || s.speaking || s.mouth !== "x") throw new Error("Silence did not close mouth: " + JSON.stringify(s));
+if (s.gateOpen || s.speaking || s.frame !== "closed" || s.mouth !== "x") {
+  throw new Error("Silence did not close mouth: " + JSON.stringify(s));
+}
 
 // 5. Instant atomic reset (barge-in) snaps mouth closed from wide open in 1 call.
 for (let i = 0; i < 6; i++) ctrl.step(loudRms, 20);
 ctrl.reset();
 s = ctrl.getState();
-if (s.gateOpen || s.speaking || s.mouth !== "x" || s.env !== 0) throw new Error("Reset did not flush atomically: " + JSON.stringify(s));
+if (s.gateOpen || s.speaking || s.frame !== "closed" || s.env !== 0) {
+  throw new Error("Reset did not flush atomically: " + JSON.stringify(s));
+}
 
-// 6. Listening halo rises when user speaks and is suppressed strictly to 0 while bot speaks.
+// 6. Listening halo & ear-perk rise when user speaks and are suppressed strictly during bot speech.
 ctrl.updateListeningHalo(0.08, 1000, false);
-if (!(ctrl.getState().listenGlow > 0)) throw new Error("Listening halo did not react to mic RMS");
+if (!(ctrl.getState().listenGlow > 0) || !ctrl.getState().earPerk || ctrl.getState().visualFrame !== "ear-perk") {
+  throw new Error("Listening halo/ear-perk did not react to mic RMS: " + JSON.stringify(ctrl.getState()));
+}
 ctrl.updateListeningHalo(0.08, 1050, true);
-if (ctrl.getState().listenGlow !== 0) throw new Error("Listening halo not suppressed during bot speech");
+if (ctrl.getState().listenGlow !== 0 || ctrl.getState().earPerk) {
+  throw new Error("Listening halo/ear-perk not suppressed during bot speech: " + JSON.stringify(ctrl.getState()));
+}
 
 // 7. Playback-latency ring buffer holds mouth frames until outputLatency elapses.
 ctrl.reset();
-const fakeCtx = { currentTime: 10.0, outputLatency: 0.08, baseLatency: 0.0 };
+const fakeCtx = { state: "running", currentTime: 10.0, outputLatency: 0.08, baseLatency: 0.0 };
 const early = ctrl.stepFromClock(loudRms, 2000, fakeCtx);
-if (early.speaking || early.mouth !== "x") throw new Error("Opened early before outputLatency: " + JSON.stringify(early));
+if (early.speaking || early.frame !== "closed") {
+  throw new Error("Opened early before outputLatency: " + JSON.stringify(early));
+}
 fakeCtx.currentTime = 10.09;
 const onTime = ctrl.stepFromClock(loudRms, 2090, fakeCtx);
-if (!onTime.gateOpen || !onTime.speaking) throw new Error("Did not open once outputLatency elapsed: " + JSON.stringify(onTime));
+if (!onTime.gateOpen || !onTime.speaking) {
+  throw new Error("Did not open once outputLatency elapsed: " + JSON.stringify(onTime));
+}
 
 console.log(JSON.stringify({ ok: true, agcFloorDb: sandbox.cfg.agcFloorDb, finalState: s }));
 """
