@@ -601,7 +601,7 @@ class TestWebGuiClientLipSync(unittest.TestCase):
         res = subprocess.run(["node", "--check", str(sw_js)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         sw_text = sw_js.read_text(encoding="utf-8")
-        self.assertIn("vibherpunk-audio-v18", sw_text)
+        self.assertIn("vibherpunk-audio-v19", sw_text)
         for sprite in (
             "/vibherpunk-closed.png",
             "/vibherpunk-mid.png",

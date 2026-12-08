@@ -277,5 +277,149 @@ class TestAudioLevelTapAndTurnResolution(unittest.TestCase):
                 self.assertEqual(ms._resolve_turn_host(), "127.0.0.1")
 
 
+class TestTapToTalkDisconnectResilience(unittest.TestCase):
+    def test_disconnect_grace_window_and_midcall_sw_reload_guard(self):
+        node_driver = r"""
+const fs = require("fs");
+const vm = require("vm");
+const html = fs.readFileSync(process.argv[1], "utf8");
+const m = html.match(/const DISCONNECT_GRACE_MS =[\s\S]*?function createSwReloadGuard\([\s\S]*?^\}/m);
+if (!m) throw new Error("Disconnect grace / SW reload guard not found");
+
+const sandbox = { setTimeout, clearTimeout };
+vm.runInNewContext(m[0] + "\nthis.graceMs = DISCONNECT_GRACE_MS; this.mkGrace = createDisconnectGraceController; this.mkSw = createSwReloadGuard;", sandbox);
+
+if (sandbox.graceMs < 5000) throw new Error("Grace window too short: " + sandbox.graceMs);
+
+// 1. Transient ICE "disconnected" waits out grace window; recovery cancels teardown.
+let nextId = 1;
+const timers = new Map();
+let connected = 0, disconnected = 0, expired = 0, terminal = 0;
+const g = sandbox.mkGrace({
+  graceMs: sandbox.graceMs,
+  setTimer: (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; },
+  clearTimer: (id) => { timers.delete(id); },
+  onConnected: () => { connected += 1; },
+  onDisconnected: () => { disconnected += 1; },
+  onGraceExpired: () => { expired += 1; },
+  onTerminal: () => { terminal += 1; },
+});
+const peer = { connectionState: "connected" };
+g.handleStateChange(peer);
+peer.connectionState = "disconnected";
+g.handleStateChange(peer);
+if (expired !== 0 || terminal !== 0 || disconnected !== 1 || !g.isWaiting || timers.size !== 1) {
+  throw new Error("Transient disconnect tore down immediately or missed timer");
+}
+// Recover to connected before grace expires.
+peer.connectionState = "connected";
+g.handleStateChange(peer);
+if (g.isWaiting || timers.size !== 0 || expired !== 0 || connected !== 2) {
+  throw new Error("Recovery did not cancel disconnect grace timer");
+}
+
+// 2. Sustained "disconnected" past grace window expires and triggers teardown once.
+peer.connectionState = "disconnected";
+g.handleStateChange(peer);
+const [[entryId, entry]] = [...timers.entries()];
+if (entry.ms !== sandbox.graceMs) throw new Error("Wrong grace timer ms: " + entry.ms);
+timers.delete(entryId);
+entry.fn();
+if (expired !== 1 || g.isWaiting) throw new Error("Grace expiry did not fire teardown");
+
+// 3. Terminal "failed" cancels waiting timer and tears down immediately.
+peer.connectionState = "disconnected";
+g.handleStateChange(peer);
+peer.connectionState = "failed";
+g.handleStateChange(peer);
+if (terminal !== 1 || g.isWaiting || timers.size !== 0) {
+  throw new Error("Terminal failed did not cancel timer and tear down");
+}
+
+// 4. Service-worker controllerchange must NEVER reload mid-call; defers until session end.
+let activePc = { connectionState: "connected" };
+let reloads = 0, deferredReloads = 0, deferNotices = 0;
+const swLive = sandbox.mkSw({
+  getPc: () => activePc,
+  onDeferred: () => { deferNotices += 1; },
+  reload: () => { reloads += 1; },
+  reloadDeferred: () => { deferredReloads += 1; },
+});
+swLive.onControllerChange();
+if (reloads !== 0 || deferredReloads !== 0 || !swLive.pending || deferNotices !== 1) {
+  throw new Error("SW controllerchange reloaded mid-call");
+}
+activePc = null;
+swLive.onSessionEnded();
+if (deferredReloads !== 1 || swLive.pending || !swLive.reloaded) {
+  throw new Error("Deferred SW reload did not fire after session end");
+}
+swLive.onSessionEnded();
+if (deferredReloads !== 1) throw new Error("Deferred SW reload fired twice");
+
+// 5. Idle SW controllerchange reloads immediately once.
+let idleReloads = 0;
+const swIdle = sandbox.mkSw({
+  getPc: () => null,
+  reload: () => { idleReloads += 1; },
+});
+swIdle.onControllerChange();
+swIdle.onControllerChange();
+if (idleReloads !== 1) throw new Error("Idle SW reload count wrong: " + idleReloads);
+
+console.log(JSON.stringify({ ok: true, graceMs: sandbox.graceMs }));
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_driver, str(CLIENT_DIR / "index.html")],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertTrue(json.loads(proc.stdout.strip())["ok"])
+
+    def test_parse_webrtc_offer_accepts_profile_and_extra_fields(self):
+        raw = {"sdp": "v=0\r\n", "type": "offer", "profile": "android-pwa"}
+        req = ms._parse_webrtc_offer(raw)
+        self.assertEqual(req.sdp, "v=0\r\n")
+        self.assertEqual(req.type, "offer")
+        self.assertEqual(req.request_data, {"profile": "android-pwa"})
+        self.assertIn("profile", raw)
+
+        # CamelCase requestData + extra field merges cleanly without TypeError.
+        req2 = ms._parse_webrtc_offer(
+            {"sdp": "v=0\r\n", "type": "offer", "profile": "mobile", "requestData": {"client": "pwa"}}
+        )
+        self.assertEqual(req2.request_data, {"profile": "mobile", "client": "pwa"})
+
+        # Missing required sdp/type yields HTTP 400 rather than 500 TypeError.
+        with self.assertRaises(HTTPException) as ctx:
+            ms._parse_webrtc_offer({"profile": "mobile"})
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        # Exercise the FastAPI offer route end-to-end with an extra profile field.
+        async def _call_offer():
+            captured = {}
+
+            async def _fake_handle(parsed_req, _cb):
+                captured["req"] = parsed_req
+                return {"sdp": "v=0-ans\r\n", "type": "answer", "pc_id": "pc-test-1"}
+
+            class _FakeRequest:
+                query_params = {"token": "test-offer-token"}
+                headers = {}
+
+                async def json(self):
+                    return {"sdp": "v=0\r\n", "type": "offer", "profile": "mobile"}
+
+            with mock.patch.dict(os.environ, {"MOBILE_ACCESS_TOKEN": "test-offer-token"}):
+                with mock.patch.object(ms.webrtc_handler, "handle_web_request", side_effect=_fake_handle):
+                    resp = await ms.offer(_FakeRequest())
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(captured["req"].sdp, "v=0\r\n")
+            self.assertEqual(captured["req"].request_data, {"profile": "mobile"})
+
+        asyncio.run(_call_offer())
+
+
 if __name__ == "__main__":
     unittest.main()

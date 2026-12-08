@@ -681,6 +681,132 @@ let muted = false;
 let serverSpeaking = false;
 let botGain = null, botGainActive = false, lastLocalAudioAt = 0;
 let serverAudioRms = 0, serverAudioRmsAt = 0;
+const DISCONNECT_GRACE_MS = 12000;
+
+function createDisconnectGraceController(opts) {
+  const graceMs = (opts && opts.graceMs) || DISCONNECT_GRACE_MS;
+  const setTimer = (opts && opts.setTimer) || setTimeout;
+  const clearTimer = (opts && opts.clearTimer) || clearTimeout;
+  let timer = null;
+  let waitingPeer = null;
+
+  function clear() {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+    waitingPeer = null;
+  }
+
+  function handleStateChange(peerConn) {
+    if (!peerConn) return;
+    const state = peerConn.connectionState;
+    if (state === "connected") {
+      clear();
+      if (opts && opts.onConnected) opts.onConnected(peerConn);
+      return;
+    }
+    if (state === "disconnected") {
+      // Transient ICE/network blips recover on their own on mobile; wait out the grace
+      // window instead of tearing down and closing the peer connection immediately.
+      if (opts && opts.onDisconnected) opts.onDisconnected(peerConn);
+      if (timer === null || waitingPeer !== peerConn) {
+        clear();
+        waitingPeer = peerConn;
+        timer = setTimer(() => {
+          const target = waitingPeer;
+          timer = null;
+          waitingPeer = null;
+          if (target && target.connectionState === "disconnected") {
+            if (opts && opts.onGraceExpired) opts.onGraceExpired(target);
+          }
+        }, graceMs);
+      }
+      return;
+    }
+    if (state === "failed" || state === "closed") {
+      clear();
+      if (opts && opts.onTerminal) opts.onTerminal(peerConn, state);
+    }
+  }
+
+  return {
+    handleStateChange,
+    clear,
+    get isWaiting() { return timer !== null; },
+  };
+}
+
+function createSwReloadGuard(opts) {
+  let reloaded = false;
+  let pending = false;
+
+  function isSessionActive() {
+    const peerConn = opts && opts.getPc ? opts.getPc() : null;
+    if (!peerConn) return false;
+    return !["closed", "failed"].includes(peerConn.connectionState);
+  }
+
+  function onControllerChange() {
+    if (reloaded) return;
+    if (isSessionActive()) {
+      pending = true;
+      if (opts && opts.onDeferred) opts.onDeferred();
+      return;
+    }
+    reloaded = true;
+    if (opts && opts.reload) opts.reload();
+  }
+
+  function onSessionEnded() {
+    if (!pending || reloaded) return;
+    pending = false;
+    reloaded = true;
+    if (opts && opts.reloadDeferred) opts.reloadDeferred();
+    else if (opts && opts.reload) opts.reload();
+  }
+
+  return {
+    onControllerChange,
+    onSessionEnded,
+    get pending() { return pending; },
+    get reloaded() { return reloaded; },
+  };
+}
+
+const disconnectGrace = createDisconnectGraceController({
+  graceMs: DISCONNECT_GRACE_MS,
+  onConnected() {
+    if (!debug.marks.pc_connected) mark("pc_connected");
+    wakeLockWanted = true;
+    acquireWakeLock();
+    setStatus("Listening", "live");
+    connectBtn.textContent = "Disconnect";
+    connectBtn.classList.add("on");
+    connectBtn.disabled = false;
+    muteBtn.disabled = false;
+  },
+  onDisconnected() {
+    setStatus("Reconnecting…", "busy");
+    logLine("Connection interrupted — waiting up to 12s for ICE recovery…");
+  },
+  onGraceExpired(target) {
+    if (pc !== target) return;
+    logLine("Connection did not recover within 12s; disconnecting.");
+    teardownUi();
+  },
+  onTerminal(target) {
+    if (pc !== target) return;
+    teardownUi();
+  },
+});
+
+const swReloadGuard = createSwReloadGuard({
+  getPc: () => pc,
+  onDeferred: () => logLine("App update ready — reload deferred until call ends."),
+  reload: () => window.location.reload(),
+  reloadDeferred: () => setTimeout(() => window.location.reload(), 0),
+});
 
 const avatarStageEl = $("avatarStage");
 const avatarRendererEl = $("avatarRenderer");
@@ -1414,20 +1540,11 @@ async function connect() {
       };
       if (pcId) patchCandidates([c]); else iceBuffer.push(c);
     };
-    pc.onconnectionstatechange = () => {
-      logLine("Connection: " + pc.connectionState);
-      if (pc.connectionState === "connected") {
-        mark("pc_connected");
-        wakeLockWanted = true;
-        acquireWakeLock();
-        setStatus("Listening", "live");
-        connectBtn.textContent = "Disconnect";
-        connectBtn.classList.add("on");
-        connectBtn.disabled = false;
-        muteBtn.disabled = false;
-      } else if (["disconnected", "failed", "closed"].includes(pc.connectionState)) {
-        teardownUi();
-      }
+    const activePc = pc;
+    activePc.onconnectionstatechange = () => {
+      if (pc !== activePc) return;
+      logLine("Connection: " + activePc.connectionState);
+      disconnectGrace.handleStateChange(activePc);
     };
     ensureAudioContextUnlocked();
     if (micSource) { try { micSource.disconnect(); } catch (e) {} micSource = null; }
@@ -1469,6 +1586,7 @@ async function connect() {
 }
 
 function teardownUi() {
+  disconnectGrace.clear();
   releaseWakeLock();
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
   if (localStream) { localStream.getTracks().forEach((t) => t.stop()); localStream = null; }
@@ -1489,11 +1607,13 @@ function teardownUi() {
   connectBtn.disabled = false;
   muteBtn.disabled = true;
   if (clockEl) clockEl.textContent = "00:00.0";
+  delete debug.marks.pc_connected;
   if (waveBars.length) waveBars.forEach((b) => { b.style.height = "4px"; });
   setStatus("Disconnected", "");
   serverSpeaking = false;
   botSpeaking = false;
   lipSync.reset();
+  swReloadGuard.onSessionEnded();
 }
 
 function disconnect() {
@@ -1532,13 +1652,10 @@ window.hermesVoice = {
 };
 
 if ("serviceWorker" in navigator && window.isSecureContext) {
-  // When a new service worker takes over (a client update), reload once so
-  // the fix applies to this open page instead of the stale shell.
-  let swReloaded = false;
+  // Reload on service-worker activation only when idle; mid-call updates defer
+  // until teardownUi() so a new SW never drops a live voice turn.
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (swReloaded) return;
-    swReloaded = true;
-    window.location.reload();
+    swReloadGuard.onControllerChange();
   });
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }

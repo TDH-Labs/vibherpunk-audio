@@ -1034,11 +1034,38 @@ async def apple_icon():
     return FileResponse(CLIENT_DIR / "icon-192.png", media_type="image/png")
 
 
+_WEBRTC_REQUEST_FIELDS = frozenset({"sdp", "type", "pc_id", "restart_pc", "request_data"})
+
+
+def _parse_webrtc_offer(body: object) -> SmallWebRTCRequest:
+    """Build SmallWebRTCRequest while tolerating extra client keys (e.g. profile)."""
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="offer body must be a JSON object")
+    sdp = body.get("sdp")
+    sdp_type = body.get("type")
+    if not isinstance(sdp, str) or not sdp or not isinstance(sdp_type, str) or not sdp_type:
+        raise HTTPException(status_code=400, detail="sdp and type are required")
+    normalized = dict(body)
+    if "requestData" in normalized and "request_data" not in normalized:
+        normalized["request_data"] = normalized.pop("requestData")
+    else:
+        normalized.pop("requestData", None)
+    payload = {k: v for k, v in normalized.items() if k in _WEBRTC_REQUEST_FIELDS}
+    extras = {k: v for k, v in normalized.items() if k not in _WEBRTC_REQUEST_FIELDS}
+    if extras:
+        existing = payload.get("request_data")
+        if existing is None:
+            payload["request_data"] = extras
+        elif isinstance(existing, dict):
+            payload["request_data"] = {**extras, **existing}
+    return SmallWebRTCRequest.from_dict(payload)
+
+
 @app.post("/api/offer")
 async def offer(request: Request):
     require_token(request)
     body = await request.json()
-    req = SmallWebRTCRequest.from_dict(body)
+    req = _parse_webrtc_offer(body)
 
     async def _on_connection(connection):
         await start_session(connection)
