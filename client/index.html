@@ -680,7 +680,9 @@ let lastBotAudioAt = 0;
 let muted = false;
 let serverSpeaking = false;
 let botGain = null, botGainActive = false, lastLocalAudioAt = 0;
+let remotePlayBlocked = false;
 let serverAudioRms = 0, serverAudioRmsAt = 0;
+const SILENT_WAV_DATA_URI = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 const DISCONNECT_GRACE_MS = 12000;
 
 function createDisconnectGraceController(opts) {
@@ -1226,12 +1228,177 @@ function createAvatarRenderer(canvasEl, stageEl) {
 const lipSync = createLipSyncController();
 const avatarRenderer = createAvatarRenderer(avatarRendererEl, avatarStageEl);
 
+function createAudioOutputController(opts) {
+  const getAudioEl = opts.getAudioEl;
+  const getAudioCtx = opts.getAudioCtx;
+  const getBotSource = opts.getBotSource;
+  const getBotAnalyser = opts.getBotAnalyser;
+  const getBotGain = opts.getBotGain;
+  const hasRemoteStream = opts.hasRemoteStream;
+  const onLog = opts.onLog || (() => {});
+  const onBlockedChange = opts.onBlockedChange || (() => {});
+  let gainActive = false;
+  let playBlocked = false;
+
+  function setBlocked(val) {
+    if (playBlocked === val) return;
+    playBlocked = val;
+    onBlockedChange(val);
+  }
+
+  function unlockInGesture() {
+    const el = getAudioEl();
+    if (!el) return;
+    el.muted = false;
+    // A blank <audio> element rejects play() with NotSupportedError and does not
+    // satisfy iOS/Safari user-gesture unlocking. Prime with a 1-sample silent WAV
+    // until pc.ontrack attaches the live WebRTC MediaStream.
+    if (!el.srcObject && !el.getAttribute("src")) {
+      el.src = SILENT_WAV_DATA_URI;
+    }
+    try {
+      const p = el.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (e) {}
+  }
+
+  function ensurePlaying(reason) {
+    const el = getAudioEl();
+    if (!el || !hasRemoteStream()) return Promise.resolve(false);
+    try {
+      const p = el.play();
+      if (p && typeof p.then === "function") {
+        return p.then(() => {
+          if (playBlocked) onLog("Audio playback resumed.");
+          setBlocked(false);
+          return true;
+        }).catch((err) => {
+          const name = err && err.name ? err.name : "Error";
+          if (!playBlocked) {
+            onLog("Audio playback blocked (" + name + ") — tap anywhere to enable sound.");
+          }
+          setBlocked(true);
+          return false;
+        });
+      }
+      if (playBlocked) onLog("Audio playback resumed.");
+      setBlocked(false);
+      return Promise.resolve(true);
+    } catch (err) {
+      const name = err && err.name ? err.name : "Error";
+      if (!playBlocked) {
+        onLog("Audio playback blocked (" + name + ") — tap anywhere to enable sound.");
+      }
+      setBlocked(true);
+      return Promise.resolve(false);
+    }
+  }
+
+  function deactivateGain(reason) {
+    const el = getAudioEl();
+    const src = getBotSource();
+    const gain = getBotGain();
+    const analyser = getBotAnalyser ? getBotAnalyser() : null;
+    if (gainActive) {
+      if (src && gain) {
+        try {
+          src.disconnect(gain);
+        } catch (e) {
+          try {
+            src.disconnect();
+            if (analyser) src.connect(analyser);
+          } catch (e2) {}
+        }
+      }
+      if (gain) {
+        try { gain.disconnect(); } catch (e) {}
+      }
+      gainActive = false;
+    }
+    if (el) {
+      el.muted = false;
+      if (hasRemoteStream()) {
+        if (reason) onLog("Audio output fell back to direct playback (" + reason + ").");
+        ensurePlaying(reason || "fallback");
+      }
+    }
+  }
+
+  function maybeActivateGain(localBot) {
+    const el = getAudioEl();
+    const ctx = getAudioCtx();
+    const src = getBotSource();
+    const gain = getBotGain();
+    if (gainActive || !src || !gain || !ctx) return false;
+    if (ctx.state !== "running" || localBot <= 0.0005) return false;
+    // Switch playback to WebAudio GainNode only once AnalyserNode proves live PCM
+    // is flowing through createMediaStreamSource; prevents Safari/WebKit silent audio.
+    try {
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      if (el) el.muted = true;
+      gainActive = true;
+      return true;
+    } catch (e) {
+      deactivateGain("connect-error");
+      return false;
+    }
+  }
+
+  function handleAudioCtxStateChange() {
+    const ctx = getAudioCtx();
+    if (gainActive && (!ctx || ctx.state !== "running")) {
+      deactivateGain("audioctx-" + (ctx ? ctx.state : "missing"));
+    }
+  }
+
+  function reset() {
+    deactivateGain("");
+    setBlocked(false);
+    const el = getAudioEl();
+    if (el) {
+      el.srcObject = null;
+      if (typeof el.removeAttribute === "function") el.removeAttribute("src");
+      el.muted = false;
+    }
+  }
+
+  return {
+    unlockInGesture,
+    ensurePlaying,
+    maybeActivateGain,
+    deactivateGain,
+    handleAudioCtxStateChange,
+    reset,
+    get gainActive() { return gainActive; },
+    get playBlocked() { return playBlocked; },
+  };
+}
+
+const audioOutput = createAudioOutputController({
+  getAudioEl: () => remoteAudio,
+  getAudioCtx: () => audioCtx,
+  getBotSource: () => botSource,
+  getBotAnalyser: () => botAnalyser,
+  getBotGain: () => botGain,
+  hasRemoteStream: () => !!remoteStream,
+  onLog: logLine,
+  onBlockedChange: (blocked) => { remotePlayBlocked = blocked; },
+});
+
 function ensureAudioContextUnlocked() {
   if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx.addEventListener("statechange", () => {
+      audioOutput.handleAudioCtxStateChange();
+      botGainActive = audioOutput.gainActive;
+    });
   }
-  if (audioCtx && audioCtx.state === "suspended") {
+  if (audioCtx && audioCtx.state !== "running" && audioCtx.state !== "closed") {
     audioCtx.resume().catch(() => {});
+  }
+  if (remoteStream && (remoteAudio.paused || audioOutput.playBlocked)) {
+    audioOutput.ensurePlaying("gesture-retry");
   }
 }
 document.addEventListener("pointerdown", ensureAudioContextUnlocked);
@@ -1316,16 +1483,8 @@ function getRemoteSsrcAudioLevel() {
   return 0;
 }
 function maybeActivateWebAudioGain(localBot) {
-  if (botGainActive || !botSource || !botGain || !audioCtx) return;
-  if (audioCtx.state !== "running" || localBot <= 0.0005) return;
-  // Switch playback to WebAudio GainNode only once AnalyserNode proves live PCM
-  // is flowing through createMediaStreamSource; prevents Safari/WebKit silent audio.
-  try {
-    botSource.connect(botGain);
-    botGain.connect(audioCtx.destination);
-    remoteAudio.muted = true;
-    botGainActive = true;
-  } catch (e) { /* keep plain <audio> playback */ }
+  audioOutput.maybeActivateGain(localBot);
+  botGainActive = audioOutput.gainActive;
 }
 function formatDb(rms) {
   if (rms < 0.001) return "-∞ dB";
@@ -1344,6 +1503,10 @@ const micBuf = new Uint8Array(1024), botBuf = new Uint8Array(1024);
 function meterLoop() {
   const now = performance.now();
   const isConnected = !!(pc && pc.connectionState === "connected");
+  if (audioOutput.gainActive && (!audioCtx || audioCtx.state !== "running")) {
+    audioOutput.handleAudioCtxStateChange();
+    botGainActive = audioOutput.gainActive;
+  }
   const mic = isConnected ? level(micAnalyser, micFloatBuf, micBuf) : 0;
   const localBot = isConnected ? level(botAnalyser, botFloatBuf, botBuf) : 0;
   if (localBot > 0.002) {
@@ -1407,7 +1570,8 @@ function meterLoop() {
     debug.speechEndBeforeReply = lastMicSpeechAt;
   }
   if (isConnected) {
-    if (botSpeaking || serverSpeaking) setStatus("Vibherpunk is speaking", "live");
+    if (remotePlayBlocked) setStatus("Tap anywhere to enable audio", "busy");
+    else if (botSpeaking || serverSpeaking) setStatus("Vibherpunk is speaking", "live");
     else if (jobRunning) setStatus("Vibherpunk is working…", "busy");
     else if (now - lastMicSpeechAt < 1200 && lastMicSpeechAt > 0) setStatus("Listening — you are speaking", "live");
     else if (lastMicSpeechAt > 0 && now - lastMicSpeechAt >= 1200 && !botSpeaking && debug.lastUserTurnAt && now - debug.lastUserTurnAt < 6000) setStatus("Thinking…", "busy");
@@ -1439,9 +1603,9 @@ async function connect() {
   debug.connectStartedAt = performance.now(); mark("connect_tap");
   logLine("Connecting…");
   try {
-    // iOS: start playback inside the tap gesture chain.
-    remoteAudio.muted = false;
-    remoteAudio.play().catch(() => {});
+    // Prime <audio> with a real silent source inside the tap gesture chain so
+    // Safari/iOS and strict autoplay policies keep playback unlocked for ontrack.
+    audioOutput.unlockInGesture();
     localStream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
@@ -1491,15 +1655,17 @@ async function connect() {
     pc.ontrack = (ev) => {
       remoteStream = ev.streams[0];
       const savedVol = parseFloat(localStorage.getItem("hv-volume") || "1.6");
+      audioOutput.deactivateGain("");
+      botGainActive = false;
       remoteAudio.muted = false;
       remoteAudio.volume = Math.max(0, Math.min(1, savedVol));
+      if (remoteAudio.getAttribute("src")) remoteAudio.removeAttribute("src");
       remoteAudio.srcObject = remoteStream;
-      remoteAudio.play().catch(() => {});
+      audioOutput.ensurePlaying("ontrack");
       logLine("Audio link established.");
       ensureAudioContextUnlocked();
       if (botSource) { try { botSource.disconnect(); } catch (e) {} botSource = null; }
       if (botGain) { try { botGain.disconnect(); } catch (e) {} botGain = null; }
-      botGainActive = false;
       lastLocalAudioAt = 0;
       if (audioCtx) {
         botAnalyser = audioCtx.createAnalyser();
@@ -1595,12 +1761,13 @@ function teardownUi() {
   if (botGain) { try { botGain.disconnect(); } catch (e) {} botGain = null; }
   micAnalyser = null;
   botAnalyser = null;
+  remoteStream = null;
+  audioOutput.reset();
   botGainActive = false;
+  remotePlayBlocked = false;
   lastLocalAudioAt = 0;
   serverAudioRms = 0;
   serverAudioRmsAt = 0;
-  remoteAudio.srcObject = null;
-  remoteAudio.muted = false;
   jobRunning = false;
   connectBtn.textContent = "Tap to talk";
   connectBtn.classList.remove("on");
@@ -1648,6 +1815,9 @@ window.hermesVoice = {
   get wakeLock() { return wakeLock; },
   get wakeLockWanted() { return wakeLockWanted; },
   get botGainActive() { return botGainActive; },
+  get remotePlayBlocked() { return remotePlayBlocked; },
+  get audioCtxState() { return audioCtx ? audioCtx.state : "none"; },
+  audioOutput,
   noteUserTurnEnd() { debug.lastUserTurnAt = performance.now(); },
 };
 

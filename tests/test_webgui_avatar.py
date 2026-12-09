@@ -421,5 +421,138 @@ console.log(JSON.stringify({ ok: true, graceMs: sandbox.graceMs }));
         asyncio.run(_call_offer())
 
 
+class TestSpeechOutputReliability(unittest.TestCase):
+    """Covers SCR-908 user intent: Vibherpunk Audio web app must produce audible speech
+    across browser autoplay policies, WebAudio AudioContext interruptions, and cold TTS latency."""
+
+    def test_audio_output_controller_unlocks_recovers_autoplay_and_falls_back_on_ctx_suspend(self):
+        node_driver = r"""
+const fs = require("fs");
+const vm = require("vm");
+const html = fs.readFileSync(process.argv[1], "utf8");
+const uriMatch = html.match(/const SILENT_WAV_DATA_URI = "[^"]+";/);
+const ctrlMatch = html.match(/function createAudioOutputController\([\s\S]*?^\}/m);
+if (!uriMatch || !ctrlMatch) throw new Error("AudioOutputController block not found");
+
+const sandbox = { Promise };
+vm.runInNewContext(
+  uriMatch[0] + "\n" + ctrlMatch[0] + "\nthis.SILENT = SILENT_WAV_DATA_URI; this.mk = createAudioOutputController;",
+  sandbox
+);
+
+let srcAttr = "";
+let playMode = "ok";
+let playCalls = [];
+const audioEl = {
+  muted: true,
+  srcObject: null,
+  get src() { return srcAttr; },
+  set src(v) { srcAttr = v; },
+  getAttribute(k) { return k === "src" ? srcAttr : null; },
+  removeAttribute(k) { if (k === "src") srcAttr = ""; },
+  play() {
+    playCalls.push({ src: srcAttr, hasObj: !!this.srcObject, muted: this.muted, mode: playMode });
+    if (!this.srcObject && !srcAttr) {
+      return Promise.reject(Object.assign(new Error("no source"), { name: "NotSupportedError" }));
+    }
+    if (playMode === "block") {
+      return Promise.reject(Object.assign(new Error("autoplay blocked"), { name: "NotAllowedError" }));
+    }
+    return Promise.resolve();
+  },
+};
+
+let ctxState = "running";
+const connections = [];
+const audioCtx = { get state() { return ctxState; }, destination: { id: "dest" } };
+const botAnalyser = { id: "analyser" };
+const botGain = {
+  id: "gain",
+  connect(t) { connections.push(["gain->connect", t.id]); },
+  disconnect() { connections.push(["gain->disconnect"]); },
+};
+const botSource = {
+  id: "src",
+  connect(t) { connections.push(["src->connect", t.id]); },
+  disconnect(t) { connections.push(["src->disconnect", t ? t.id : "all"]); },
+};
+
+const logs = [];
+const blockedEvents = [];
+let hasStream = false;
+const ctrl = sandbox.mk({
+  getAudioEl: () => audioEl,
+  getAudioCtx: () => audioCtx,
+  getBotSource: () => botSource,
+  getBotAnalyser: () => botAnalyser,
+  getBotGain: () => botGain,
+  hasRemoteStream: () => hasStream,
+  onLog: (m) => logs.push(m),
+  onBlockedChange: (b) => blockedEvents.push(b),
+});
+
+(async () => {
+  // 1. Gesture unlock primes <audio> with a valid silent WAV so play() succeeds before srcObject.
+  ctrl.unlockInGesture();
+  if (!srcAttr.startsWith("data:audio/wav;base64,") || audioEl.muted !== false || playCalls.length !== 1) {
+    throw new Error("Gesture unlock did not prime silent WAV and unmute: " + JSON.stringify({ srcAttr, muted: audioEl.muted, playCalls }));
+  }
+
+  // 2. Autoplay NotAllowedError on ontrack surfaces playBlocked=true and clears when retry succeeds.
+  hasStream = true;
+  audioEl.srcObject = { id: "remote-stream" };
+  audioEl.removeAttribute("src");
+  playMode = "block";
+  const ok1 = await ctrl.ensurePlaying("ontrack");
+  if (ok1 !== false || !ctrl.playBlocked || !logs.some((l) => l.includes("NotAllowedError"))) {
+    throw new Error("Blocked autoplay was silently swallowed: " + JSON.stringify({ ok1, blocked: ctrl.playBlocked, logs }));
+  }
+  playMode = "ok";
+  const ok2 = await ctrl.ensurePlaying("gesture-retry");
+  if (ok2 !== true || ctrl.playBlocked) {
+    throw new Error("Gesture retry did not clear playBlocked: " + JSON.stringify({ ok2, blocked: ctrl.playBlocked }));
+  }
+
+  // 3. Activating WebAudio gain mutes <audio>; suspending/interrupting AudioContext MUST unmute
+  //    <audio>, disconnect botGain (not botAnalyser), and resume direct playback.
+  const activated = ctrl.maybeActivateGain(0.12);
+  if (!activated || !ctrl.gainActive || audioEl.muted !== true) {
+    throw new Error("Gain activation failed: " + JSON.stringify({ activated, gainActive: ctrl.gainActive, muted: audioEl.muted }));
+  }
+  ctxState = "interrupted";
+  ctrl.handleAudioCtxStateChange();
+  if (ctrl.gainActive !== false || audioEl.muted !== false) {
+    throw new Error("Interrupted AudioContext left remoteAudio muted: " + JSON.stringify({ gainActive: ctrl.gainActive, muted: audioEl.muted }));
+  }
+  const disconnectedGain = connections.some((c) => c[0] === "src->disconnect" && c[1] === "gain");
+  if (!disconnectedGain || playCalls.length < 4) {
+    throw new Error("Fallback did not disconnect gain and resume <audio>: " + JSON.stringify({ connections, playCalls }));
+  }
+
+  // 4. Reset clears srcObject, src, muted, and blocked state.
+  ctrl.reset();
+  if (audioEl.srcObject !== null || srcAttr !== "" || audioEl.muted !== false || ctrl.playBlocked) {
+    throw new Error("Reset left stale audio state");
+  }
+  console.log(JSON.stringify({ ok: true, blockedEvents, playCalls: playCalls.length }));
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_driver, str(CLIENT_DIR / "index.html")],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertTrue(json.loads(proc.stdout.strip())["ok"])
+
+    def test_qwen_tts_stop_frame_timeout_covers_cold_swap_latency(self):
+        tts = ms.SpeakableQwen3TTSService(base_url="http://127.0.0.1:18083")
+        self.assertGreaterEqual(
+            tts._stop_frame_timeout_s,
+            20.0,
+            "Qwen3TTSService stop_frame_timeout_s must exceed cold/swap first-chunk spikes (>10s)",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

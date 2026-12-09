@@ -3796,9 +3796,10 @@ class Qwen3TTSService(TTSService):
         # nobody creates the audio context and generated audio is dropped.
         # Built-in HTTP TTS services pass True.
         kwargs.setdefault("push_start_frame", True)
-        # The sidecar's cold first chunk can take ~3 s; Pipecat's default
-        # 3.0 s stop-frame timeout loses that race. Allow 10 s.
-        kwargs.setdefault("stop_frame_timeout_s", 10.0)
+        # Cold or memory-pressured MLX synthesis can exceed Pipecat's default
+        # 3.0 s stop-frame timeout (and even 10 s on swap wake); allow 25 s so
+        # the audio context stays alive until the first PCM chunk streams.
+        kwargs.setdefault("stop_frame_timeout_s", 25.0)
         super().__init__(**kwargs)
         self._base_url = base_url.rstrip("/")
         self._speaker = speaker
