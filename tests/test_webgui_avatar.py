@@ -455,6 +455,9 @@ const audioEl = {
     if (!this.srcObject && !srcAttr) {
       return Promise.reject(Object.assign(new Error("no source"), { name: "NotSupportedError" }));
     }
+    if (playMode === "abort") {
+      return Promise.reject(Object.assign(new Error("aborted by new load"), { name: "AbortError" }));
+    }
     if (playMode === "block") {
       return Promise.reject(Object.assign(new Error("autoplay blocked"), { name: "NotAllowedError" }));
     }
@@ -498,10 +501,16 @@ const ctrl = sandbox.mk({
     throw new Error("Gesture unlock did not prime silent WAV and unmute: " + JSON.stringify({ srcAttr, muted: audioEl.muted, playCalls }));
   }
 
-  // 2. Autoplay NotAllowedError on ontrack surfaces playBlocked=true and clears when retry succeeds.
+  // 2. Transient AbortError during src->srcObject handoff must not trigger a false autoplay block;
+  //    real NotAllowedError surfaces playBlocked=true and clears when gesture retry succeeds.
   hasStream = true;
   audioEl.srcObject = { id: "remote-stream" };
   audioEl.removeAttribute("src");
+  playMode = "abort";
+  const okAbort = await ctrl.ensurePlaying("ontrack-handoff");
+  if (okAbort !== false || ctrl.playBlocked || logs.some((l) => l.includes("AbortError"))) {
+    throw new Error("Transient AbortError caused false autoplay block: " + JSON.stringify({ okAbort, blocked: ctrl.playBlocked, logs }));
+  }
   playMode = "block";
   const ok1 = await ctrl.ensurePlaying("ontrack");
   if (ok1 !== false || !ctrl.playBlocked || !logs.some((l) => l.includes("NotAllowedError"))) {

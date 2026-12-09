@@ -1274,6 +1274,9 @@ function createAudioOutputController(opts) {
           return true;
         }).catch((err) => {
           const name = err && err.name ? err.name : "Error";
+          // Replacing src with srcObject aborts an in-flight play() transiently; do not
+          // report a benign AbortError as an autoplay block.
+          if (name === "AbortError") return false;
           if (!playBlocked) {
             onLog("Audio playback blocked (" + name + ") — tap anywhere to enable sound.");
           }
@@ -1286,6 +1289,7 @@ function createAudioOutputController(opts) {
       return Promise.resolve(true);
     } catch (err) {
       const name = err && err.name ? err.name : "Error";
+      if (name === "AbortError") return Promise.resolve(false);
       if (!playBlocked) {
         onLog("Audio playback blocked (" + name + ") — tap anywhere to enable sound.");
       }
