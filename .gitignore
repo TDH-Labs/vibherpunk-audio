@@ -14,9 +14,11 @@ __pycache__/
 *.pem
 *secret*
 *token*
+!wearable_android/**/KeystoreTokenStore.kt
 
 # Audio, video, and binary artifacts
 *.wav
+!wearable_android/phone/src/main/res/raw/loopback_prompt.wav
 *.raw
 *.webm
 *.mp3

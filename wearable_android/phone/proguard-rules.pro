@@ -1,0 +1,2 @@
+-keep class com.vibherpunk.wearable.protocol.** { *; }
+-keep class com.vibherpunk.wearable.opus.** { *; }

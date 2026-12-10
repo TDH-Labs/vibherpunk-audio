@@ -1,0 +1,62 @@
+"""Vibherpunk Audio tailnet-only wearable Opus bridge."""
+
+from wearable_bridge.auth import TokenStore, load_token_store
+from wearable_bridge.config import (
+    AGY_BRIDGE_URL,
+    ASR_LOCAL_URL,
+    BIND_HOST,
+    BIND_PORT,
+    DOWNLINK_SAMPLE_RATE,
+    HELD_FILE,
+    LANE_BASE_URL,
+    LANE_MODEL,
+    PERF_BRIDGE_WARM_P95_S,
+    PERF_HARD_MAX_S,
+    SUPPORTED_FRAME_MS,
+    TAILSCALE_HTTPS_PORT,
+    TOKENS_FILE,
+    TTS_LOCAL_URL,
+    UPLINK_SAMPLE_RATE,
+    WEARABLE_DIR,
+)
+from wearable_bridge.held import HeldResultStore
+from wearable_bridge.protocol import (
+    FRAME_TYPE_AUDIO_DOWN,
+    FRAME_TYPE_AUDIO_UP,
+    HEADER_SIZE,
+    HEADER_STRUCT,
+    LockedWebSocket,
+    WearableOpusFrameSerializer,
+    pack_audio_packet,
+    unpack_audio_packet,
+)
+
+__all__ = [
+    "AGY_BRIDGE_URL",
+    "ASR_LOCAL_URL",
+    "BIND_HOST",
+    "BIND_PORT",
+    "DOWNLINK_SAMPLE_RATE",
+    "FRAME_TYPE_AUDIO_DOWN",
+    "FRAME_TYPE_AUDIO_UP",
+    "HEADER_SIZE",
+    "HEADER_STRUCT",
+    "HELD_FILE",
+    "HeldResultStore",
+    "LANE_BASE_URL",
+    "LANE_MODEL",
+    "LockedWebSocket",
+    "PERF_BRIDGE_WARM_P95_S",
+    "PERF_HARD_MAX_S",
+    "SUPPORTED_FRAME_MS",
+    "TAILSCALE_HTTPS_PORT",
+    "TOKENS_FILE",
+    "TTS_LOCAL_URL",
+    "TokenStore",
+    "UPLINK_SAMPLE_RATE",
+    "WEARABLE_DIR",
+    "WearableOpusFrameSerializer",
+    "load_token_store",
+    "pack_audio_packet",
+    "unpack_audio_packet",
+]

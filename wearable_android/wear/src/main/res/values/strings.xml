@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vibherpunk</string>
+    <string name="tile_label">Talk to Vibherpunk</string>
+    <string name="tile_tap_to_talk">Tap to Talk</string>
+    <string name="mode_continuous">Continuous</string>
+    <string name="mode_half_duplex">Half-Duplex</string>
+    <string name="hold_to_talk">Hold to Talk</string>
+    <string name="stop_session">Stop</string>
+    <string name="call_approve">Approve</string>
+    <string name="call_reject">Cancel</string>
+</resources>
