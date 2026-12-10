@@ -107,7 +107,7 @@ from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransp
 BASE_DIR = Path(__file__).resolve().parent
 LOG_DIR = Path(os.environ.get("HERMES_VOICE_LOGDIR", str(BASE_DIR / "logs")))
 
-LOCAL_GEMMA4_DIR = "/Users/ai/.mtplx/models/mlx-community--gemma-4-26b-a4b-it-4bit"
+LOCAL_GEMMA4_DIR = os.path.expanduser("~/.mtplx/models/mlx-community--gemma-4-26b-a4b-it-4bit")
 MTPLX_GEMMA4_ID = "mlx-community-gemma-4-26b-a4b-it-4bit"
 LANE_BASE_URL = os.environ.get("LANE_BASE_URL", "http://127.0.0.1:8123/v1")
 # Local MLX primary (Gemma 4 26B-A4B), MTPLX secondary, OpenRouter cloud fallback;
