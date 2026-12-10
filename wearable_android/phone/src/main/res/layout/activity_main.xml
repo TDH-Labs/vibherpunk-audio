@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:padding="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/app_name"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtRelayStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="#11000000"
+            android:fontFamily="monospace"
+            android:padding="12dp"
+            android:text="Relay: STOPPED"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnToggleRelay"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/start_relay" />
+
+        <Button
+            android:id="@+id/btnLoopbackTest"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/run_loopback_test" />
+
+        <TextView
+            android:id="@+id/txtLoopbackResult"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="monospace"
+            android:text=""
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Pairing URI or 6-Digit Code"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/inputPairing"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="vibherpunk://pair?url=...&amp;token=...&amp;device_id=... or 123456"
+            android:inputType="textUri" />
+
+        <Button
+            android:id="@+id/btnApplyPairing"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Apply Pairing" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Bridge Configuration (Keystore AES-GCM)"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/inputWssUrl"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="WSS URL (e.g. wss://...:8449/ws)"
+            android:inputType="textUri" />
+
+        <EditText
+            android:id="@+id/inputDeviceId"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="X-Device-Id"
+            android:inputType="text" />
+
+        <EditText
+            android:id="@+id/inputToken"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="Bearer Token"
+            android:inputType="textPassword" />
+
+        <Button
+            android:id="@+id/btnSaveConfig"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Save Config" />
+
+    </LinearLayout>
+</ScrollView>
