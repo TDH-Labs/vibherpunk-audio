@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#17242c">
+<meta name="theme-color" content="#0b111c">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Vibherpunk Audio">
@@ -17,19 +17,20 @@
 <style>
   :root {
     color-scheme: dark;
-    --surface-bay: #101111;
-    --surface-key: #1b1c1e;
-    --surface-well: #040506;
-    --text-primary: #ffffff;
-    --text-secondary: rgba(255, 255, 255, 0.72);
-    --text-engraved: rgba(255, 255, 255, 0.45);
+    --surface-bg: #0b111c;
+    --surface-bay: #131c2b;
+    --surface-key: #1e293b;
+    --surface-well: #080d16;
+    --text-primary: #f1f5f9;
+    --text-secondary: rgba(241, 245, 249, 0.72);
+    --text-engraved: rgba(241, 245, 249, 0.48);
     --led-crimson: #ff8585;
-    --led-amber: #f5b04b;
+    --led-amber: #ffd166;
     --led-emerald: #6fe3ae;
     --led-cyan: #56c2ff;
-    --led-off: rgba(255, 255, 255, 0.25);
-    --ring-double: rgba(255, 255, 255, 0.08) 0px 1px 0px 0px inset, rgb(27, 28, 30) 0px 0px 0px 1px, rgb(7, 8, 10) 0px 0px 0px 1px inset;
-    --ring-elevated: rgba(255, 255, 255, 0.08) 0px 1px 0px 0px inset, rgb(27, 28, 30) 0px 0px 0px 1px, rgb(7, 8, 10) 0px 0px 0px 1px inset, 0 16px 32px -12px rgba(0, 0, 0, 0.78);
+    --led-off: rgba(241, 245, 249, 0.25);
+    --ring-double: rgba(255, 255, 255, 0.06) 0px 1px 0px 0px inset, rgba(148, 163, 184, 0.16) 0px 0px 0px 1px;
+    --ring-elevated: rgba(255, 255, 255, 0.06) 0px 1px 0px 0px inset, rgba(148, 163, 184, 0.16) 0px 0px 0px 1px, 0 16px 32px -12px rgba(0, 0, 0, 0.65);
     --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
     --font-mono: "Geist Mono", "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
   }
@@ -48,11 +49,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    background:
-      radial-gradient(ellipse 90% 55% at 15% -5%, rgba(246, 178, 132, 0.38) 0%, transparent 60%),
-      radial-gradient(ellipse 80% 50% at 90% 105%, rgba(64, 196, 172, 0.32) 0%, transparent 62%),
-      linear-gradient(165deg, #2b1a24 0%, #17242c 55%, #0e272b 100%);
-    background-attachment: fixed;
+    background: var(--surface-bg);
   }
 
   .chassis {
@@ -71,23 +68,19 @@
     flex-direction: column;
     align-items: center;
     text-align: center;
-    padding-top: 4.5vh;
-    gap: 10px;
+    padding-top: 2.5vh;
+    gap: 8px;
   }
 
-  /* Animated avatar: one ambient generated loop of the dog in a round
-     stage. It does not follow the conversation (Adam, 2026-11-06) — it
-     just loops. The still portrait is the base layer, so any failure
-     to load the clip falls back to the still dog. */
+  /* Full-screen solid slate stage matching SenseCAP Watcher and Pixel Watch:
+     transparent portrait rendered directly onto #0b111c with no circle or box seam. */
   .avatar-stage {
     position: relative;
-    width: min(56vw, 216px);
-    height: min(56vw, 216px);
-    border-radius: 50%;
-    overflow: hidden;
+    width: min(60vw, 232px);
+    height: min(60vw, 232px);
     flex-shrink: 0;
-    box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.28), 0 24px 48px -12px rgba(0, 0, 0, 0.55);
-    transition: box-shadow 300ms ease;
+    background: var(--surface-bg);
+    --listen-glow: 0;
   }
 
   .avatar-layer {
@@ -95,28 +88,34 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
   }
 
-  video.avatar-layer {
+  .avatar-fallback {
+    pointer-events: none;
+    transition: opacity 120ms ease;
+  }
+
+  .avatar-stage.canvas-ready .avatar-fallback {
     opacity: 0;
-    transition: opacity 900ms ease;
   }
 
-  /* One loop, played through an A/B copy pair: the two copies crossfade
-     into each other at the loop point, so there is never a jump. */
-  .avatar-stage video.pair-loop.active {
+  #avatarRenderer {
+    display: block;
+    pointer-events: none;
+  }
+
+  /* Live generated face (opt-in FACE_SYNC_ENABLED=1): covers canvas renderer
+     once frames arrive. */
+  #avatarCanvas {
+    border-radius: 50%;
+    opacity: 0;
+    transition: opacity 600ms ease;
+    pointer-events: none;
+  }
+
+  #avatarCanvas.live {
     opacity: 1;
-  }
-
-  /* Connected: a soft living glow around the ring. */
-  .chassis:has(#status.live) .avatar-stage {
-    box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.34), 0 0 42px rgba(111, 227, 174, 0.45), 0 24px 48px -12px rgba(0, 0, 0, 0.55);
-  }
-
-  /* Thinking or working: warmer ring. */
-  .chassis:has(#status.busy) .avatar-stage {
-    box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.30), 0 0 36px rgba(245, 176, 75, 0.40), 0 24px 48px -12px rgba(0, 0, 0, 0.55);
   }
 
   .hero h1 {
@@ -180,7 +179,7 @@
   /* ---- Access key panel (only shows when a key is needed) ---- */
   #accessPanel {
     order: 2;
-    background: rgba(10, 12, 14, 0.72);
+    background: var(--surface-bay);
     border-radius: 14px;
     padding: 14px 16px;
     display: none;
@@ -234,11 +233,9 @@
     flex-direction: column;
     gap: 12px;
     padding: 14px;
-    background: rgba(10, 14, 16, 0.55);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    background: var(--surface-bay);
     border-radius: 20px;
-    box-shadow: 0 18px 38px -14px rgba(0, 0, 0, 0.6), rgba(255, 255, 255, 0.10) 0px 1px 0px 0px inset;
+    box-shadow: var(--ring-elevated);
   }
 
   .deck-row { display: flex; gap: 10px; }
@@ -319,7 +316,7 @@
   /* ---- Technical drawer: everything else, one tap away ---- */
   .tech-drawer {
     order: 4;
-    background: rgba(7, 9, 11, 0.55);
+    background: var(--surface-bay);
     border-radius: 14px;
     box-shadow: var(--ring-double);
     overflow: hidden;
@@ -515,25 +512,23 @@
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
     }
-    /* Reduced motion: show the still portrait, never the clips. */
-    .avatar-stage video { display: none; }
   }
 </style>
 </head>
 <body>
   <main class="chassis">
     <section class="hero">
-      <div class="avatar-stage" id="avatarStage">
-        <img class="avatar-layer" src="avatar.png" alt="Vibherpunk">
-        <video class="avatar-layer pair-loop" id="vidLoopA" src="avatar-silent.mp4" muted playsinline autoplay preload="auto" poster="avatar.png" aria-hidden="true"></video>
-        <video class="avatar-layer pair-loop" id="vidLoopB" src="avatar-silent.mp4" muted playsinline preload="auto" poster="avatar.png" aria-hidden="true"></video>
+      <div class="avatar-stage" id="avatarStage" data-frame="closed" data-speaking="false">
+        <img class="avatar-layer avatar-fallback" id="avatarFallback" src="vibherpunk-closed.png" alt="Vibherpunk">
+        <canvas class="avatar-layer" id="avatarRenderer" width="512" height="512" aria-hidden="true"></canvas>
+        <canvas class="avatar-layer" id="avatarCanvas" width="512" height="512" aria-hidden="true"></canvas>
       </div>
       <h1>Vibherpunk</h1>
       <div class="status-line">
         <span class="signal-led" aria-hidden="true"></span>
         <div id="status">Disconnected</div>
       </div>
-      <p class="caption" id="caption">Tap “Talk” and just speak — she listens, answers, and hands real work to her back office on the Mac.</p>
+      <p class="caption" id="caption">Tap “Talk” and just speak — she listens, answers, and hands real work to her back office.</p>
     </section>
 
     <section id="accessPanel" aria-label="Access Key Configuration">
@@ -589,7 +584,7 @@
         </section>
 
         <footer class="footer-bar">
-          <p class="note">Background jobs continue on the Mac Studio if you disconnect; held outcomes play first on reconnect. Keep this screen active during live voice turns on iOS.</p>
+          <p class="note">Background jobs continue on the host if you disconnect; held outcomes play first on reconnect. Keep this screen active during live voice turns on iOS.</p>
           <button id="accessBtn" class="linkBtn" type="button">Access Key</button>
         </footer>
       </div>
@@ -679,62 +674,738 @@ refreshAccessUi();
 let pc = null, localStream = null, remoteStream = null;
 let pcId = null, iceBuffer = [];
 let audioCtx = null, micAnalyser = null, botAnalyser = null, rafId = null;
+let micSource = null, botSource = null;
 let lastMicSpeechAt = 0, botSpeaking = false, jobRunning = false;
 let lastBotAudioAt = 0;
 let muted = false;
 let serverSpeaking = false;
-let botGain = null;
+let botGain = null, botGainActive = false, lastLocalAudioAt = 0;
+let remotePlayBlocked = false;
+let serverAudioRms = 0, serverAudioRmsAt = 0;
+const SILENT_WAV_DATA_URI = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+const DISCONNECT_GRACE_MS = 12000;
 
-// ---- animated avatar: one ambient loop of the dog. It does NOT
-// follow the conversation (Adam, 2026-11-06: "just a loop of the
-// animated dog — don't try to solve speech and responsiveness").
-// The loop plays through an A/B copy pair: the copies crossfade into
-// each other at the loop point, so there is never a jump.
-function makeLoopPair(aId, bId) {
-  const vids = [$(aId), $(bId)].filter(Boolean);
-  if (vids.length !== 2) return null;
-  const pair = { vids, active: 0, fading: false };
-  const FADE_S = 0.9;
-  vids[0].classList.add("active");
-  function tick() {
-    if (pair.fading) return;
-    const cur = vids[pair.active], nxt = vids[1 - pair.active];
-    if (!cur.duration || cur.currentTime < cur.duration - FADE_S - 0.05) return;
-    pair.fading = true;
-    nxt.currentTime = 0;
-    nxt.play().catch(() => {});
-    nxt.classList.add("active");
-    cur.classList.remove("active");
-    setTimeout(() => {
-      cur.pause();
-      pair.active = 1 - pair.active;
-      pair.fading = false;
-    }, FADE_S * 1000);
+function createDisconnectGraceController(opts) {
+  const graceMs = (opts && opts.graceMs) || DISCONNECT_GRACE_MS;
+  const setTimer = (opts && opts.setTimer) || setTimeout;
+  const clearTimer = (opts && opts.clearTimer) || clearTimeout;
+  let timer = null;
+  let waitingPeer = null;
+
+  function clear() {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+    waitingPeer = null;
   }
-  vids.forEach((v) => {
-    v.addEventListener("timeupdate", tick);
-    // A copy that cannot load hides itself; the still portrait stays beneath.
-    v.addEventListener("error", () => { v.style.display = "none"; }, true);
-  });
-  pair.kick = () => {
-    const cur = vids[pair.active];
-    if (cur && cur.paused) cur.play().catch(() => {});
+
+  function handleStateChange(peerConn) {
+    if (!peerConn) return;
+    const state = peerConn.connectionState;
+    if (state === "connected") {
+      clear();
+      if (opts && opts.onConnected) opts.onConnected(peerConn);
+      return;
+    }
+    if (state === "disconnected") {
+      // Transient ICE/network blips recover on their own on mobile; wait out the grace
+      // window instead of tearing down and closing the peer connection immediately.
+      if (opts && opts.onDisconnected) opts.onDisconnected(peerConn);
+      if (timer === null || waitingPeer !== peerConn) {
+        clear();
+        waitingPeer = peerConn;
+        timer = setTimer(() => {
+          const target = waitingPeer;
+          timer = null;
+          waitingPeer = null;
+          if (target && target.connectionState === "disconnected") {
+            if (opts && opts.onGraceExpired) opts.onGraceExpired(target);
+          }
+        }, graceMs);
+      }
+      return;
+    }
+    if (state === "failed" || state === "closed") {
+      clear();
+      if (opts && opts.onTerminal) opts.onTerminal(peerConn, state);
+    }
+  }
+
+  return {
+    handleStateChange,
+    clear,
+    get isWaiting() { return timer !== null; },
   };
-  return pair;
 }
-const loopPair = makeLoopPair("vidLoopA", "vidLoopB");
+
+function createSwReloadGuard(opts) {
+  let reloaded = false;
+  let pending = false;
+
+  function isSessionActive() {
+    const peerConn = opts && opts.getPc ? opts.getPc() : null;
+    if (!peerConn) return false;
+    return !["closed", "failed"].includes(peerConn.connectionState);
+  }
+
+  function onControllerChange() {
+    if (reloaded) return;
+    if (isSessionActive()) {
+      pending = true;
+      if (opts && opts.onDeferred) opts.onDeferred();
+      return;
+    }
+    reloaded = true;
+    if (opts && opts.reload) opts.reload();
+  }
+
+  function onSessionEnded() {
+    if (!pending || reloaded) return;
+    pending = false;
+    reloaded = true;
+    if (opts && opts.reloadDeferred) opts.reloadDeferred();
+    else if (opts && opts.reload) opts.reload();
+  }
+
+  return {
+    onControllerChange,
+    onSessionEnded,
+    get pending() { return pending; },
+    get reloaded() { return reloaded; },
+  };
+}
+
+const disconnectGrace = createDisconnectGraceController({
+  graceMs: DISCONNECT_GRACE_MS,
+  onConnected() {
+    if (!debug.marks.pc_connected) mark("pc_connected");
+    wakeLockWanted = true;
+    acquireWakeLock();
+    setStatus("Listening", "live");
+    connectBtn.textContent = "Disconnect";
+    connectBtn.classList.add("on");
+    connectBtn.disabled = false;
+    muteBtn.disabled = false;
+  },
+  onDisconnected() {
+    setStatus("Reconnecting…", "busy");
+    logLine("Connection interrupted — waiting up to 12s for ICE recovery…");
+  },
+  onGraceExpired(target) {
+    if (pc !== target) return;
+    logLine("Connection did not recover within 12s; disconnecting.");
+    teardownUi();
+  },
+  onTerminal(target) {
+    if (pc !== target) return;
+    teardownUi();
+  },
+});
+
+const swReloadGuard = createSwReloadGuard({
+  getPc: () => pc,
+  onDeferred: () => logLine("App update ready — reload deferred until call ends."),
+  reload: () => window.location.reload(),
+  reloadDeferred: () => setTimeout(() => window.location.reload(), 0),
+});
+
 const avatarStageEl = $("avatarStage");
-// The avatar no longer reacts to speech. setAvatarMode remains as a
-// no-op because the conversation loop still calls it.
-function setAvatarMode(next) { }
-// Autoplay can be blocked on the phone (data saver / battery saver),
-// which leaves the clip parked on its poster with a play button. Any
-// tap on the page, and every Talk tap, kicks the loop directly.
-function kickAvatarLoop() {
-  if (loopPair) loopPair.kick();
+const avatarRendererEl = $("avatarRenderer");
+
+// ---- client-side playback-locked PCM-RMS loudness lip-sync ----
+// Shared with Pixel Watch PlaybackLipSyncEngine & MicReactiveEngine:
+// -22 dBFS clamped rolling-peak AGC floor (6 dB/s decay), -42/-46 dBFS
+// silence gate hysteresis, linear RMS normalization across closed/mid/wide/open
+// (0.08 / 0.38 / 0.72), 45 ms attack / 90 ms release smoothing, stalled-clock-safe
+// latency compensation, and instant atomic close on silence, disconnect, or barge-in.
+const LIPSYNC_CFG = {
+  gateOpenDb: -42,
+  gateCloseDb: -46,
+  agcFloorDb: -22,
+  agcFloorRms: Math.pow(10, -22 / 20),
+  agcDecayDbPerSec: 6.0,
+  attackTauS: 0.045,
+  releaseTauS: 0.090,
+  thresholds: { closed: 0.08, mid: 0.38, wide: 0.72 },
+};
+
+const FRAME_TO_LEGACY_MOUTH = {
+  closed: "x",
+  mid: "b",
+  wide: "c",
+  open: "d",
+};
+
+function rmsToDbfs(rms) {
+  if (!rms || rms <= 1e-6) return -120;
+  return Math.max(-120, 20 * Math.log10(rms));
 }
-document.addEventListener("pointerdown", kickAvatarLoop);
-if (avatarStageEl) avatarStageEl.addEventListener("click", kickAvatarLoop);
+
+function dbfsToRms(dbfs) {
+  return Math.max(1e-6, Math.pow(10, dbfs / 20));
+}
+
+function createLipSyncController() {
+  const ring = [];
+  let gateOpen = false;
+  let rollingPeakDb = LIPSYNC_CFG.agcFloorDb;
+  let env = 0;
+  let activeFrame = "closed";
+  let speaking = false;
+  let lastDb = -120;
+  let lastRawRms = 0;
+  let lastStepMs = null;
+  let lastDeliveredRms = 0;
+  let lastCtxTime = -1;
+  let stalledCtxTicks = 0;
+  let rmsSource = "none";
+
+  // Local mic-RMS listening halo & ear-perk (2 s adaptive noise floor + 150 ms hold,
+  // suppressed strictly to 0/false whenever bot is speaking to prevent echo flicker).
+  let micNoiseFloor = 0.012;
+  let micHoldUntilMs = 0;
+  let listenGlow = 0;
+  let earPerk = false;
+
+  function pickFrame(levelEnv) {
+    if (!gateOpen && levelEnv < LIPSYNC_CFG.thresholds.closed) return "closed";
+    if (levelEnv < LIPSYNC_CFG.thresholds.closed) return "closed";
+    if (levelEnv < LIPSYNC_CFG.thresholds.mid) return "mid";
+    if (levelEnv < LIPSYNC_CFG.thresholds.wide) return "wide";
+    return "open";
+  }
+
+  function resolveVisualFrame() {
+    if (speaking) return activeFrame;
+    if (earPerk) return "ear-perk";
+    return "closed";
+  }
+
+  function syncDom() {
+    if (!avatarStageEl) return;
+    avatarStageEl.dataset.frame = resolveVisualFrame();
+    avatarStageEl.dataset.speaking = String(speaking);
+    avatarStageEl.style.setProperty("--listen-glow", listenGlow.toFixed(3));
+  }
+
+  function step(rms, dtMs) {
+    const dtS = Math.max(0.001, Math.min(0.2, (dtMs || 16.7) / 1000));
+    const safeRms = Number.isFinite(rms) && rms > 0 ? rms : 0;
+    lastRawRms = safeRms;
+    lastDb = rmsToDbfs(safeRms);
+
+    const decayedPeakDb = rollingPeakDb - LIPSYNC_CFG.agcDecayDbPerSec * dtS;
+    rollingPeakDb = Math.max(LIPSYNC_CFG.agcFloorDb, Math.max(lastDb, decayedPeakDb));
+
+    if (!gateOpen) {
+      if (lastDb >= LIPSYNC_CFG.gateOpenDb) gateOpen = true;
+    } else if (lastDb < LIPSYNC_CFG.gateCloseDb) {
+      gateOpen = false;
+    }
+
+    const peakRms = dbfsToRms(rollingPeakDb);
+    const target = gateOpen ? Math.min(1, safeRms / peakRms) : 0;
+    const tau = target > env ? LIPSYNC_CFG.attackTauS : LIPSYNC_CFG.releaseTauS;
+    const alpha = 1 - Math.exp(-dtS / tau);
+    env = Math.max(0, Math.min(1, env + (target - env) * alpha));
+    if (!gateOpen && env < 0.015) env = 0;
+
+    activeFrame = pickFrame(env);
+    speaking = gateOpen || env >= LIPSYNC_CFG.thresholds.closed;
+    if (speaking) {
+      listenGlow = 0;
+      earPerk = false;
+      micHoldUntilMs = 0;
+    }
+    syncDom();
+    return getState();
+  }
+
+  function pushSample(rms, nowSec, latencySec, ctxRunning) {
+    const lat = Math.max(0, Math.min(0.25, latencySec || 0));
+    if (!ctxRunning || lat <= 0.02 || !Number.isFinite(nowSec)) {
+      ring.length = 0;
+      lastDeliveredRms = rms;
+      stalledCtxTicks = 0;
+      return rms;
+    }
+    if (nowSec === lastCtxTime) {
+      stalledCtxTicks += 1;
+      if (stalledCtxTicks >= 3) {
+        // AudioContext clock stalled (e.g., suspended/backgrounded): bypass delay ring
+        // instead of starving lip-sync at zero.
+        ring.length = 0;
+        lastDeliveredRms = rms;
+        return rms;
+      }
+    } else {
+      stalledCtxTicks = 0;
+      lastCtxTime = nowSec;
+    }
+    ring.push({ playAt: nowSec + lat, rms });
+    if (ring.length > 64) ring.splice(0, ring.length - 64);
+    while (ring.length && ring[0].playAt <= nowSec) {
+      lastDeliveredRms = ring.shift().rms;
+    }
+    // Hold lastDeliveredRms across sub-quantum rAF ticks instead of dropping to 0
+    // and slamming the silence gate shut mid-word.
+    return lastDeliveredRms;
+  }
+
+  function stepFromClock(rms, nowMs, ctx) {
+    const dtMs = lastStepMs === null ? 16.7 : Math.max(1, nowMs - lastStepMs);
+    lastStepMs = nowMs;
+    let playbackRms = rms;
+    if (ctx && typeof ctx.currentTime === "number") {
+      const ctxRunning = !ctx.state || ctx.state === "running";
+      const outLat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
+      playbackRms = pushSample(rms, ctx.currentTime, outLat, ctxRunning);
+    }
+    return step(playbackRms, dtMs);
+  }
+
+  function feedPcm(samples, dtMs) {
+    if (!samples || !samples.length) return step(0, dtMs);
+    let sum = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const v = samples[i];
+      sum += v * v;
+    }
+    return step(Math.sqrt(sum / samples.length), dtMs);
+  }
+
+  function updateListeningHalo(micRms, nowMs, suppress) {
+    if (suppress || speaking) {
+      listenGlow = 0;
+      earPerk = false;
+      micHoldUntilMs = 0;
+    } else {
+      if (micRms < micNoiseFloor * 2.2) {
+        micNoiseFloor = micNoiseFloor * 0.96 + micRms * 0.04;
+      }
+      const floor = Math.max(0.008, micNoiseFloor);
+      const above = micRms > floor * 2.4 && micRms > 0.02;
+      if (above) {
+        micHoldUntilMs = nowMs + 150;
+      }
+      const active = above || nowMs < micHoldUntilMs;
+      earPerk = active;
+      const target = active
+        ? Math.min(1, Math.max(0.25, (micRms - floor) / 0.12))
+        : 0;
+      listenGlow += (target - listenGlow) * (target > listenGlow ? 0.35 : 0.18);
+      if (listenGlow < 0.01) listenGlow = 0;
+    }
+    syncDom();
+  }
+
+  function setRmsSource(srcName) {
+    rmsSource = srcName || "none";
+  }
+
+  function reset() {
+    ring.length = 0;
+    gateOpen = false;
+    rollingPeakDb = LIPSYNC_CFG.agcFloorDb;
+    env = 0;
+    activeFrame = "closed";
+    speaking = false;
+    lastDb = -120;
+    lastRawRms = 0;
+    lastStepMs = null;
+    lastDeliveredRms = 0;
+    lastCtxTime = -1;
+    stalledCtxTicks = 0;
+    listenGlow = 0;
+    earPerk = false;
+    micHoldUntilMs = 0;
+    syncDom();
+  }
+
+  function getState() {
+    return {
+      frame: activeFrame,
+      visualFrame: resolveVisualFrame(),
+      mouth: FRAME_TO_LEGACY_MOUTH[activeFrame] || "x",
+      speaking,
+      gateOpen,
+      earPerk,
+      env: Number(env.toFixed(4)),
+      dbfs: Number(lastDb.toFixed(1)),
+      rawRms: Number(lastRawRms.toFixed(5)),
+      rollingPeakDb: Number(rollingPeakDb.toFixed(1)),
+      listenGlow: Number(listenGlow.toFixed(3)),
+      rmsSource,
+    };
+  }
+
+  syncDom();
+  return { step, stepFromClock, feedPcm, updateListeningHalo, setRmsSource, reset, getState };
+}
+
+// ---- SenseCAP Watcher Spring1D + Pixel Watch transparent sprite canvas renderer ----
+const AVATAR_BG_HEX = "#0b111c";
+const AVATAR_HALO_HEX = "#ffd166";
+const AVATAR_FRAME_URLS = {
+  closed: "vibherpunk-closed.png",
+  mid: "vibherpunk-mid.png",
+  wide: "vibherpunk-wide.png",
+  open: "vibherpunk-open.png",
+  "ear-perk": "vibherpunk-ear-perk.png",
+};
+
+function makeSpring1D(initial) {
+  const s = { pos: initial || 0, vel: 0 };
+  s.step = (target, stiffness, damping, dt) => {
+    const force = (target - s.pos) * stiffness - s.vel * damping;
+    s.vel += force * dt;
+    s.pos += s.vel * dt;
+    return s.pos;
+  };
+  return s;
+}
+
+function createAvatarRenderer(canvasEl, stageEl) {
+  const ctx = canvasEl ? canvasEl.getContext("2d") : null;
+  const sprites = {};
+  const loaded = {};
+  let readyCount = 0;
+  let lastRenderMs = null;
+  let elapsedSec = 0;
+  let canvasPainted = false;
+
+  const bobSpring = makeSpring1D(0);
+  const tiltSpring = makeSpring1D(0);
+  const scaleSpring = makeSpring1D(1);
+  const haloSpring = makeSpring1D(0);
+  const auraSpring = makeSpring1D(0);
+
+  if (typeof Image !== "undefined") {
+    for (const [key, url] of Object.entries(AVATAR_FRAME_URLS)) {
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => {
+        loaded[key] = true;
+        readyCount += 1;
+      };
+      img.src = url;
+      sprites[key] = img;
+    }
+  }
+
+  const reducedMotionQuery = typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : null;
+
+  function renderFrame(nowMs, lipState, mode) {
+    if (!ctx || !canvasEl) return;
+    const dt = lastRenderMs === null
+      ? 1 / 60
+      : Math.max(0.001, Math.min(0.05, (nowMs - lastRenderMs) / 1000));
+    lastRenderMs = nowMs;
+    elapsedSec += dt;
+
+    const reduced = !!(reducedMotionQuery && reducedMotionQuery.matches);
+    const speaking = !!(lipState && lipState.speaking);
+    const voiceEnv = lipState ? (lipState.env || 0) : 0;
+    const listenGlow = lipState ? (lipState.listenGlow || 0) : 0;
+    const earPerk = !!(lipState && lipState.earPerk);
+    const thinking = mode === "busy" && !speaking;
+
+    // Watcher-style Spring1D target poses coupled to speech, listening, and thinking.
+    let tBob = Math.sin(elapsedSec * 2.1) * 3.0;
+    let tTilt = Math.sin(elapsedSec * 0.85) * 0.014;
+    let tScale = 1.0 + Math.sin(elapsedSec * 2.1) * 0.004;
+    let tAura = 0;
+    if (speaking) {
+      tBob += Math.sin(elapsedSec * 9.0) * (4.0 * voiceEnv);
+      tTilt += Math.sin(elapsedSec * 3.4) * (0.022 * (0.35 + voiceEnv));
+      tScale = 1.006 + 0.022 * voiceEnv;
+      tAura = 0.35 + 0.65 * voiceEnv;
+    } else if (earPerk) {
+      tBob -= 2.5;
+      tTilt = -0.028;
+      tScale = 1.012;
+    } else if (thinking) {
+      tTilt = 0.045 + Math.sin(elapsedSec * 1.9) * 0.015;
+      tAura = 0.35 + 0.25 * Math.sin(elapsedSec * 3.2);
+    }
+
+    if (reduced) {
+      bobSpring.pos = 0; bobSpring.vel = 0;
+      tiltSpring.pos = 0; tiltSpring.vel = 0;
+      scaleSpring.pos = 1; scaleSpring.vel = 0;
+      haloSpring.pos = speaking ? 0 : listenGlow; haloSpring.vel = 0;
+      auraSpring.pos = 0; auraSpring.vel = 0;
+    } else {
+      bobSpring.step(tBob, 75, 12, dt);
+      tiltSpring.step(tTilt, 70, 12, dt);
+      scaleSpring.step(tScale, 90, 14, dt);
+      haloSpring.step(speaking ? 0 : listenGlow, 180, 18, dt);
+      auraSpring.step(tAura, 65, 11, dt);
+    }
+
+    const w = canvasEl.width;
+    const h = canvasEl.height;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+
+    // 1. Uniform solid #0B111C full-stage clear (exact Watcher & Watch slate color).
+    ctx.fillStyle = AVATAR_BG_HEX;
+    ctx.fillRect(0, 0, w, h);
+
+    // 2. Subtle ambient aura behind the silhouette while speaking or working (no box edge).
+    if (auraSpring.pos > 0.02) {
+      const grad = ctx.createRadialGradient(cx, cy + 16, 40, cx, cy + 16, 224);
+      const rgb = thinking ? "255, 209, 102" : "111, 227, 174";
+      grad.addColorStop(0, `rgba(${rgb}, ${(0.16 * auraSpring.pos).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // 3. Pixel Watch ListeningHaloView ring (#FFD166) behind the portrait, matching Watch z-order
+    //    so the ring frames the silhouette without crossing over the dog's shoulders.
+    if (haloSpring.pos > 0.015) {
+      ctx.save();
+      ctx.strokeStyle = AVATAR_HALO_HEX;
+      ctx.lineWidth = 6 + 10 * haloSpring.pos;
+      ctx.globalAlpha = Math.min(1, 0.24 + 0.72 * haloSpring.pos);
+      ctx.beginPath();
+      ctx.arc(cx, cy, w * 0.45, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 4. Draw transparent Vibherpunk portrait frame directly on #0B111C.
+    const desiredKey = (lipState && lipState.visualFrame) || "closed";
+    const img = (loaded[desiredKey] && sprites[desiredKey])
+      || (loaded.closed && sprites.closed)
+      || null;
+    if (img) {
+      const drawSize = w * 0.78;
+      const half = drawSize * 0.5;
+      ctx.save();
+      ctx.translate(cx, cy + 4 + bobSpring.pos);
+      ctx.rotate(tiltSpring.pos);
+      ctx.scale(scaleSpring.pos, scaleSpring.pos);
+      ctx.drawImage(img, -half, -half, drawSize, drawSize);
+      ctx.restore();
+
+      // Feather the bottom hemline softly into #0B111C so bobbing never shows a hard edge
+      // without dimming the halo ring outside the portrait's bottom span.
+      const fadeTop = cy + 4 + half - 38;
+      const fadeBot = Math.min(h, cy + 4 + half + 12);
+      const fade = ctx.createLinearGradient(0, fadeTop, 0, fadeBot);
+      fade.addColorStop(0, "rgba(11, 17, 28, 0)");
+      fade.addColorStop(1, "rgba(11, 17, 28, 1)");
+      ctx.fillStyle = fade;
+      ctx.fillRect(cx - half - 8, fadeTop, drawSize + 16, fadeBot - fadeTop);
+
+      if (!canvasPainted) {
+        canvasPainted = true;
+        if (stageEl) stageEl.classList.add("canvas-ready");
+      }
+    }
+  }
+
+  return {
+    renderFrame,
+    get loadedFrames() { return Object.keys(loaded).filter((k) => loaded[k]); },
+    get readyCount() { return readyCount; },
+    get springs() {
+      return {
+        bob: Number(bobSpring.pos.toFixed(3)),
+        tilt: Number(tiltSpring.pos.toFixed(4)),
+        scale: Number(scaleSpring.pos.toFixed(4)),
+        halo: Number(haloSpring.pos.toFixed(3)),
+      };
+    },
+  };
+}
+
+const lipSync = createLipSyncController();
+const avatarRenderer = createAvatarRenderer(avatarRendererEl, avatarStageEl);
+
+function createAudioOutputController(opts) {
+  const getAudioEl = opts.getAudioEl;
+  const getAudioCtx = opts.getAudioCtx;
+  const getBotSource = opts.getBotSource;
+  const getBotAnalyser = opts.getBotAnalyser;
+  const getBotGain = opts.getBotGain;
+  const hasRemoteStream = opts.hasRemoteStream;
+  const onLog = opts.onLog || (() => {});
+  const onBlockedChange = opts.onBlockedChange || (() => {});
+  let gainActive = false;
+  let playBlocked = false;
+
+  function setBlocked(val) {
+    if (playBlocked === val) return;
+    playBlocked = val;
+    onBlockedChange(val);
+  }
+
+  function unlockInGesture() {
+    const el = getAudioEl();
+    if (!el) return;
+    el.muted = false;
+    // A blank <audio> element rejects play() with NotSupportedError and does not
+    // satisfy iOS/Safari user-gesture unlocking. Prime with a 1-sample silent WAV
+    // until pc.ontrack attaches the live WebRTC MediaStream.
+    if (!el.srcObject && !el.getAttribute("src")) {
+      el.src = SILENT_WAV_DATA_URI;
+    }
+    try {
+      const p = el.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (e) {}
+  }
+
+  function ensurePlaying(reason) {
+    const el = getAudioEl();
+    if (!el || !hasRemoteStream()) return Promise.resolve(false);
+    try {
+      const p = el.play();
+      if (p && typeof p.then === "function") {
+        return p.then(() => {
+          if (playBlocked) onLog("Audio playback resumed.");
+          setBlocked(false);
+          return true;
+        }).catch((err) => {
+          const name = err && err.name ? err.name : "Error";
+          // Replacing src with srcObject aborts an in-flight play() transiently; do not
+          // report a benign AbortError as an autoplay block.
+          if (name === "AbortError") return false;
+          if (!playBlocked) {
+            onLog("Audio playback blocked (" + name + ") — tap anywhere to enable sound.");
+          }
+          setBlocked(true);
+          return false;
+        });
+      }
+      if (playBlocked) onLog("Audio playback resumed.");
+      setBlocked(false);
+      return Promise.resolve(true);
+    } catch (err) {
+      const name = err && err.name ? err.name : "Error";
+      if (name === "AbortError") return Promise.resolve(false);
+      if (!playBlocked) {
+        onLog("Audio playback blocked (" + name + ") — tap anywhere to enable sound.");
+      }
+      setBlocked(true);
+      return Promise.resolve(false);
+    }
+  }
+
+  function deactivateGain(reason) {
+    const el = getAudioEl();
+    const src = getBotSource();
+    const gain = getBotGain();
+    const analyser = getBotAnalyser ? getBotAnalyser() : null;
+    if (gainActive) {
+      if (src && gain) {
+        try {
+          src.disconnect(gain);
+        } catch (e) {
+          try {
+            src.disconnect();
+            if (analyser) src.connect(analyser);
+          } catch (e2) {}
+        }
+      }
+      if (gain) {
+        try { gain.disconnect(); } catch (e) {}
+      }
+      gainActive = false;
+    }
+    if (el) {
+      el.muted = false;
+      if (hasRemoteStream()) {
+        if (reason) onLog("Audio output fell back to direct playback (" + reason + ").");
+        ensurePlaying(reason || "fallback");
+      }
+    }
+  }
+
+  function maybeActivateGain(localBot) {
+    const el = getAudioEl();
+    const ctx = getAudioCtx();
+    const src = getBotSource();
+    const gain = getBotGain();
+    if (gainActive || !src || !gain || !ctx) return false;
+    if (ctx.state !== "running" || localBot <= 0.0005) return false;
+    // Switch playback to WebAudio GainNode only once AnalyserNode proves live PCM
+    // is flowing through createMediaStreamSource; prevents Safari/WebKit silent audio.
+    try {
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      if (el) el.muted = true;
+      gainActive = true;
+      return true;
+    } catch (e) {
+      deactivateGain("connect-error");
+      return false;
+    }
+  }
+
+  function handleAudioCtxStateChange() {
+    const ctx = getAudioCtx();
+    if (gainActive && (!ctx || ctx.state !== "running")) {
+      deactivateGain("audioctx-" + (ctx ? ctx.state : "missing"));
+    }
+  }
+
+  function reset() {
+    deactivateGain("");
+    setBlocked(false);
+    const el = getAudioEl();
+    if (el) {
+      el.srcObject = null;
+      if (typeof el.removeAttribute === "function") el.removeAttribute("src");
+      el.muted = false;
+    }
+  }
+
+  return {
+    unlockInGesture,
+    ensurePlaying,
+    maybeActivateGain,
+    deactivateGain,
+    handleAudioCtxStateChange,
+    reset,
+    get gainActive() { return gainActive; },
+    get playBlocked() { return playBlocked; },
+  };
+}
+
+const audioOutput = createAudioOutputController({
+  getAudioEl: () => remoteAudio,
+  getAudioCtx: () => audioCtx,
+  getBotSource: () => botSource,
+  getBotAnalyser: () => botAnalyser,
+  getBotGain: () => botGain,
+  hasRemoteStream: () => !!remoteStream,
+  onLog: logLine,
+  onBlockedChange: (blocked) => { remotePlayBlocked = blocked; },
+});
+
+function ensureAudioContextUnlocked() {
+  if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx.addEventListener("statechange", () => {
+      audioOutput.handleAudioCtxStateChange();
+      botGainActive = audioOutput.gainActive;
+    });
+  }
+  if (audioCtx && audioCtx.state !== "running" && audioCtx.state !== "closed") {
+    audioCtx.resume().catch(() => {});
+  }
+  if (remoteStream && (remoteAudio.paused || audioOutput.playBlocked)) {
+    audioOutput.ensurePlaying("gesture-retry");
+  }
+}
+document.addEventListener("pointerdown", ensureAudioContextUnlocked);
 
 // ---- screen wake lock: mobile browsers suspend the page when the screen
 // locks, which kills the WebRTC session mid-conversation. While a session
@@ -786,12 +1457,38 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-function level(analyser, buf) {
+function level(analyser, floatBuf, byteBuf) {
   if (!analyser) return 0;
-  analyser.getByteTimeDomainData(buf);
+  if (typeof analyser.getFloatTimeDomainData === "function" && floatBuf) {
+    analyser.getFloatTimeDomainData(floatBuf);
+    let sum = 0;
+    for (let i = 0; i < floatBuf.length; i++) {
+      const v = floatBuf[i];
+      sum += v * v;
+    }
+    return Math.sqrt(sum / floatBuf.length);
+  }
+  analyser.getByteTimeDomainData(byteBuf);
   let sum = 0;
-  for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
-  return Math.sqrt(sum / buf.length);
+  for (let i = 0; i < byteBuf.length; i++) { const v = (byteBuf[i] - 128) / 128; sum += v * v; }
+  return Math.sqrt(sum / byteBuf.length);
+}
+function getRemoteSsrcAudioLevel() {
+  if (!pc || typeof pc.getReceivers !== "function") return 0;
+  const receivers = pc.getReceivers();
+  for (let i = 0; i < receivers.length; i++) {
+    const r = receivers[i];
+    if (!r.track || r.track.kind !== "audio" || typeof r.getSynchronizationSources !== "function") continue;
+    const sources = r.getSynchronizationSources();
+    if (sources && sources.length && typeof sources[0].audioLevel === "number") {
+      return sources[0].audioLevel;
+    }
+  }
+  return 0;
+}
+function maybeActivateWebAudioGain(localBot) {
+  audioOutput.maybeActivateGain(localBot);
+  botGainActive = audioOutput.gainActive;
 }
 function formatDb(rms) {
   if (rms < 0.001) return "-∞ dB";
@@ -804,15 +1501,60 @@ function formatClock(ms) {
   const secs = (totalSec % 60).toFixed(1).padStart(4, "0");
   return mins + ":" + secs;
 }
-const micBuf = new Uint8Array(2048), botBuf = new Uint8Array(2048);
+const micFloatBuf = new Float32Array(1024), botFloatBuf = new Float32Array(1024);
+const micBuf = new Uint8Array(1024), botBuf = new Uint8Array(1024);
 
 function meterLoop() {
-  const mic = level(micAnalyser, micBuf), bot = level(botAnalyser, botBuf);
+  const now = performance.now();
+  const isConnected = !!(pc && pc.connectionState === "connected");
+  if (audioOutput.gainActive && (!audioCtx || audioCtx.state !== "running")) {
+    audioOutput.handleAudioCtxStateChange();
+    botGainActive = audioOutput.gainActive;
+  }
+  const mic = isConnected ? level(micAnalyser, micFloatBuf, micBuf) : 0;
+  const localBot = isConnected ? level(botAnalyser, botFloatBuf, botBuf) : 0;
+  if (localBot > 0.002) {
+    lastLocalAudioAt = now;
+    maybeActivateWebAudioGain(localBot);
+  }
+  const webAudioFresh = lastLocalAudioAt > 0 && (now - lastLocalAudioAt) < 1500;
+  let bot = localBot;
+  let sourceName = webAudioFresh ? "webaudio" : "none";
+  if (isConnected && localBot <= 0.0005 && !webAudioFresh) {
+    const ssrcLevel = getRemoteSsrcAudioLevel();
+    if (ssrcLevel > 0.0005) {
+      bot = ssrcLevel;
+      sourceName = "webrtc-ssrc";
+    } else if (serverAudioRms > 0.0005 && (now - serverAudioRmsAt) < 220) {
+      bot = serverAudioRms;
+      sourceName = "server-rms";
+    }
+  } else if (localBot > 0.0005) {
+    sourceName = "webaudio";
+  }
+
   $("micMeter").style.width = Math.min(100, mic * 220) + "%";
   $("botMeter").style.width = Math.min(100, bot * 220) + "%";
   if (micDbEl) micDbEl.textContent = formatDb(mic);
   if (botDbEl) botDbEl.textContent = formatDb(bot);
-  const now = performance.now();
+
+  let lipState = lipSync.getState();
+  if (isConnected) {
+    lipSync.setRmsSource(sourceName);
+    lipState = lipSync.stepFromClock(bot, now, sourceName === "webaudio" ? audioCtx : null);
+    lipSync.updateListeningHalo(mic, now, muted || serverSpeaking || lipState.speaking);
+    lipState = lipSync.getState();
+  }
+
+  let visualMode = "idle";
+  if (isConnected) {
+    if (lipState.speaking || bot > 0.02 || serverSpeaking) visualMode = "speaking";
+    else if (jobRunning) visualMode = "busy";
+    else if (lastMicSpeechAt > 0 && now - lastMicSpeechAt >= 1200 && debug.lastUserTurnAt && now - debug.lastUserTurnAt < 6000) visualMode = "busy";
+    else visualMode = "live";
+  }
+  avatarRenderer.renderFrame(now, lipState, visualMode);
+
   if (waveBars.length) {
     const energy = Math.min(1, Math.max(mic, bot) * 4.5);
     for (let i = 0; i < waveBars.length; i++) {
@@ -820,30 +1562,28 @@ function meterLoop() {
       waveBars[i].style.height = Math.round(4 + wave * 14) + "px";
     }
   }
-  if (clockEl && pc && pc.connectionState === "connected" && debug.marks.pc_connected) {
+  if (clockEl && isConnected && debug.marks.pc_connected) {
     clockEl.textContent = formatClock(now - debug.marks.pc_connected);
   }
   if (mic > 0.04) lastMicSpeechAt = now;
   const wasSpeaking = botSpeaking;
-  botSpeaking = bot > 0.02;
+  botSpeaking = lipState.speaking || bot > 0.02;
   if (botSpeaking) lastBotAudioAt = now;
   if (botSpeaking && !wasSpeaking && !debug.firstRemoteAudioAt) {
     debug.firstRemoteAudioAt = now; mark("first_remote_audio");
     debug.speechEndBeforeReply = lastMicSpeechAt;
   }
-  if (pc && pc.connectionState === "connected") {
-    if (botSpeaking || serverSpeaking) setStatus("Vibherpunk is speaking", "live");
+  if (isConnected) {
+    if (remotePlayBlocked) setStatus("Tap anywhere to enable audio", "busy");
+    else if (botSpeaking || serverSpeaking) setStatus("Vibherpunk is speaking", "live");
     else if (jobRunning) setStatus("Vibherpunk is working…", "busy");
     else if (now - lastMicSpeechAt < 1200 && lastMicSpeechAt > 0) setStatus("Listening — you are speaking", "live");
     else if (lastMicSpeechAt > 0 && now - lastMicSpeechAt >= 1200 && !botSpeaking && debug.lastUserTurnAt && now - debug.lastUserTurnAt < 6000) setStatus("Thinking…", "busy");
     else setStatus("Listening", "live");
-    // Face follows the conversation: talking while she speaks (the
-    // server flag covers the whole utterance; the 500 ms audio tail
-    // keeps the mode from flapping at phrase boundaries).
-    setAvatarMode(serverSpeaking || now - lastBotAudioAt < 500 ? "talking" : "silent");
   }
   rafId = requestAnimationFrame(meterLoop);
 }
+rafId = requestAnimationFrame(meterLoop);
 
 async function patchCandidates(cands) {
   if (!pcId || !cands.length) return;
@@ -859,14 +1599,17 @@ async function patchCandidates(cands) {
 async function connect() {
   if (pc) { disconnect(); return; }
   if (!token()) { setStatus("Missing access token — open the full URL from the runbook", "error"); return; }
-  kickAvatarLoop();
+  // Create and unlock AudioContext synchronously inside the user tap gesture
+  // before any await, so Safari/iOS and Chrome autoplay policies keep it running.
+  ensureAudioContextUnlocked();
   connectBtn.disabled = true;
   setStatus("Connecting…", "busy");
   debug.connectStartedAt = performance.now(); mark("connect_tap");
   logLine("Connecting…");
   try {
-    // iOS: start playback inside the tap gesture chain.
-    remoteAudio.play().catch(() => {});
+    // Prime <audio> with a real silent source inside the tap gesture chain so
+    // Safari/iOS and strict autoplay policies keep playback unlocked for ontrack.
+    audioOutput.unlockInGesture();
     localStream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
@@ -878,11 +1621,25 @@ async function connect() {
     logLine("ICE: " + (iceServers.length ? "relay configured" : "host candidates only"));
     pc = new RTCPeerConnection({ iceServers });
     pcId = null; iceBuffer = [];
+    lastLocalAudioAt = 0;
+    botGainActive = false;
+    serverAudioRms = 0;
+    serverAudioRmsAt = 0;
     localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
     const dc = pc.createDataChannel("pipecat");
     dc.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
+        if (msg.type === "audio_rms") {
+          if (msg.final) {
+            serverAudioRms = 0;
+            serverAudioRmsAt = 0;
+          } else if (typeof msg.rms === "number") {
+            serverAudioRms = Math.max(0, msg.rms);
+            serverAudioRmsAt = performance.now();
+          }
+          return;
+        }
         if (msg.type === "job") {
           jobRunning = msg.status === "running";
           if (msg.status === "running") logLine("Back-office task dispatched.");
@@ -891,7 +1648,8 @@ async function connect() {
         }
         if (msg.label === "rtvi-ai") {
           if (msg.type === "bot-started-speaking") serverSpeaking = true;
-          if (msg.type === "bot-stopped-speaking") serverSpeaking = false;
+          if (msg.type === "bot-stopped-speaking") { serverSpeaking = false; serverAudioRms = 0; serverAudioRmsAt = 0; }
+          if (msg.type === "user-started-speaking") { serverSpeaking = false; serverAudioRms = 0; serverAudioRmsAt = 0; lipSync.reset(); }
           if (msg.type === "user-stopped-speaking") debug.lastUserTurnAt = performance.now();
           if (msg.type === "user-transcription" && msg.data && msg.data.final) { const t = msg.data.text.trim(); logLine("YOU // " + t); captionEl.textContent = "You: " + t; }
           if (msg.type === "bot-transcription" && msg.data) { const t = msg.data.text.trim(); logLine("VBP // " + t); captionEl.textContent = t; }
@@ -900,23 +1658,30 @@ async function connect() {
     };
     pc.ontrack = (ev) => {
       remoteStream = ev.streams[0];
+      const savedVol = parseFloat(localStorage.getItem("hv-volume") || "1.6");
+      audioOutput.deactivateGain("");
+      botGainActive = false;
+      remoteAudio.muted = false;
+      remoteAudio.volume = Math.max(0, Math.min(1, savedVol));
+      if (remoteAudio.getAttribute("src")) remoteAudio.removeAttribute("src");
       remoteAudio.srcObject = remoteStream;
-      remoteAudio.play().catch(() => {});
+      audioOutput.ensurePlaying("ontrack");
       logLine("Audio link established.");
-      if (!audioCtx) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      ensureAudioContextUnlocked();
+      if (botSource) { try { botSource.disconnect(); } catch (e) {} botSource = null; }
+      if (botGain) { try { botGain.disconnect(); } catch (e) {} botGain = null; }
+      lastLocalAudioAt = 0;
+      if (audioCtx) {
+        botAnalyser = audioCtx.createAnalyser();
+        botAnalyser.fftSize = 1024;
+        // Retain botSource at module scope so Chromium/WebKit cannot GC it mid-call.
+        botSource = audioCtx.createMediaStreamSource(remoteStream);
+        botSource.connect(botAnalyser);
+        try {
+          botGain = audioCtx.createGain();
+          botGain.gain.value = savedVol;
+        } catch (e) { botGain = null; }
       }
-      audioCtx.resume().catch(() => {});
-      botAnalyser = audioCtx.createAnalyser();
-      const src = audioCtx.createMediaStreamSource(remoteStream);
-      src.connect(botAnalyser);
-      try {
-        botGain = audioCtx.createGain();
-        botGain.gain.value = parseFloat(localStorage.getItem("hv-volume") || "1.6");
-        src.connect(botGain);
-        botGain.connect(audioCtx.destination);
-        remoteAudio.muted = true;
-      } catch (e) { /* gain path unavailable: plain element playback stays */ }
     };
     const candTypes = new Set();
     pc.oniceconnectionstatechange = () => {
@@ -945,25 +1710,20 @@ async function connect() {
       };
       if (pcId) patchCandidates([c]); else iceBuffer.push(c);
     };
-    pc.onconnectionstatechange = () => {
-      logLine("Connection: " + pc.connectionState);
-      if (pc.connectionState === "connected") {
-        mark("pc_connected");
-        wakeLockWanted = true;
-        acquireWakeLock();
-        setStatus("Listening", "live");
-        connectBtn.textContent = "Disconnect";
-        connectBtn.classList.add("on");
-        connectBtn.disabled = false;
-        muteBtn.disabled = false;
-      } else if (["disconnected", "failed", "closed"].includes(pc.connectionState)) {
-        teardownUi();
-      }
+    const activePc = pc;
+    activePc.onconnectionstatechange = () => {
+      if (pc !== activePc) return;
+      logLine("Connection: " + activePc.connectionState);
+      disconnectGrace.handleStateChange(activePc);
     };
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    micAnalyser = audioCtx.createAnalyser();
-    audioCtx.createMediaStreamSource(localStream).connect(micAnalyser);
-    cancelAnimationFrame(rafId); meterLoop();
+    ensureAudioContextUnlocked();
+    if (micSource) { try { micSource.disconnect(); } catch (e) {} micSource = null; }
+    if (audioCtx) {
+      micAnalyser = audioCtx.createAnalyser();
+      micAnalyser.fftSize = 1024;
+      micSource = audioCtx.createMediaStreamSource(localStream);
+      micSource.connect(micAnalyser);
+    }
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -996,20 +1756,35 @@ async function connect() {
 }
 
 function teardownUi() {
+  disconnectGrace.clear();
   releaseWakeLock();
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
   if (localStream) { localStream.getTracks().forEach((t) => t.stop()); localStream = null; }
-  remoteAudio.srcObject = null;
+  if (micSource) { try { micSource.disconnect(); } catch (e) {} micSource = null; }
+  if (botSource) { try { botSource.disconnect(); } catch (e) {} botSource = null; }
+  if (botGain) { try { botGain.disconnect(); } catch (e) {} botGain = null; }
+  micAnalyser = null;
+  botAnalyser = null;
+  remoteStream = null;
+  audioOutput.reset();
+  botGainActive = false;
+  remotePlayBlocked = false;
+  lastLocalAudioAt = 0;
+  serverAudioRms = 0;
+  serverAudioRmsAt = 0;
   jobRunning = false;
   connectBtn.textContent = "Tap to talk";
   connectBtn.classList.remove("on");
   connectBtn.disabled = false;
   muteBtn.disabled = true;
   if (clockEl) clockEl.textContent = "00:00.0";
+  delete debug.marks.pc_connected;
   if (waveBars.length) waveBars.forEach((b) => { b.style.height = "4px"; });
   setStatus("Disconnected", "");
   serverSpeaking = false;
-  setAvatarMode("silent");
+  botSpeaking = false;
+  lipSync.reset();
+  swReloadGuard.onSessionEnded();
 }
 
 function disconnect() {
@@ -1021,7 +1796,9 @@ if (volSliderEl) {
   volSliderEl.value = localStorage.getItem("hv-volume") || "1.6";
   volSliderEl.addEventListener("input", () => {
     localStorage.setItem("hv-volume", volSliderEl.value);
-    if (botGain) botGain.gain.value = parseFloat(volSliderEl.value);
+    const v = parseFloat(volSliderEl.value);
+    if (botGain) botGain.gain.value = v;
+    remoteAudio.volume = Math.max(0, Math.min(1, v));
   });
 }
 connectBtn.addEventListener("click", connect);
@@ -1032,29 +1809,92 @@ muteBtn.addEventListener("click", () => {
   muteBtn.setAttribute("aria-pressed", String(muted));
 });
 
-// Debug/test handle: lets the headless acceptance driver observe timings.
+// Debug/test handle: lets the headless acceptance driver observe timings, renderer, and lip-sync state.
 window.hermesVoice = {
-  connect, disconnect, debug,
+  connect, disconnect, debug, lipSync, renderer: avatarRenderer,
   get pc() { return pc; },
   get state() { return pc ? pc.connectionState : "none"; },
   get remoteStream() { return remoteStream; },
   get localStream() { return localStream; },
   get wakeLock() { return wakeLock; },
   get wakeLockWanted() { return wakeLockWanted; },
+  get botGainActive() { return botGainActive; },
+  get remotePlayBlocked() { return remotePlayBlocked; },
+  get audioCtxState() { return audioCtx ? audioCtx.state : "none"; },
+  audioOutput,
   noteUserTurnEnd() { debug.lastUserTurnAt = performance.now(); },
 };
 
 if ("serviceWorker" in navigator && window.isSecureContext) {
-  // When a new service worker takes over (a client update), reload once so
-  // the fix applies to this open page instead of the stale shell.
-  let swReloaded = false;
+  // Reload on service-worker activation only when idle; mid-call updates defer
+  // until teardownUi() so a new SW never drops a live voice turn.
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (swReloaded) return;
-    swReloaded = true;
-    window.location.reload();
+    swReloadGuard.onControllerChange();
   });
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
+</script>
+<script>
+// Live generated face (opt-in FACE_SYNC_ENABLED=1): connects to :8444/avatar
+// only when the server enables face sync or ?face_sync=1 is passed. Under the
+// default FACE_SYNC_ENABLED=0, client-side PCM-RMS lip-sync drives the avatar
+// directly with zero background WebSocket retries.
+(function () {
+  const canvas = document.getElementById("avatarCanvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const queue = [];
+  let live = false;
+  function startFaceStream() {
+    setInterval(() => {
+      if (!queue.length) return;
+      const bmp = queue[queue.length - 1];
+      for (const stale of queue) {
+        if (stale !== bmp && stale.close) stale.close();
+      }
+      queue.length = 0;
+      ctx.drawImage(bmp, 0, 0, 512, 512);
+      if (bmp.close) bmp.close();
+      if (!live) { live = true; canvas.classList.add("live"); }
+    }, 40);
+    function connectFace() {
+      let ws;
+      try {
+        ws = new WebSocket(
+          "wss://" + location.hostname + ":8444/avatar?face=vibherpunk");
+      } catch (e) {
+        setTimeout(connectFace, 5000);
+        return;
+      }
+      ws.binaryType = "arraybuffer";
+      ws.onmessage = async (ev) => {
+        const buf = new Uint8Array(ev.data);
+        if (buf[0] !== 0x46) return; // 'F'
+        try {
+          const bmp = await createImageBitmap(
+            new Blob([buf.slice(1)], { type: "image/jpeg" }));
+          queue.push(bmp);
+          if (queue.length > 5) {
+            const stale = queue.splice(0, queue.length - 5);
+            for (const s of stale) { if (s.close) s.close(); }
+          }
+        } catch (e) { /* drop bad frame */ }
+      };
+      ws.onclose = () => setTimeout(connectFace, 3000);
+      ws.onerror = () => { try { ws.close(); } catch (e) {} };
+    }
+    connectFace();
+  }
+  const forceOn = new URLSearchParams(location.search).get("face_sync") === "1";
+  if (forceOn) {
+    startFaceStream();
+    return;
+  }
+  fetch("/api/client-config")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((cfg) => { if (cfg && cfg.face_sync_enabled) startFaceStream(); })
+    .catch(() => {});
+})();
 </script>
 </body>
 </html>
