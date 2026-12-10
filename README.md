@@ -48,22 +48,17 @@ pluggable speech-to-speech backends, and background tools.
 > rules, so the flag stays on `relay` in the source deployment too.
 > Full measurements: `RUNBOOK.md`, routed-lane section.
 
-Built on [Pipecat](https://github.com/pipecat-ai/pipecat): local mic/speaker
-transport, Silero VAD + Smart Turn end-of-turn detection, local speech-to-text
-(Whisper), streaming local text-to-speech (Kyutai Pocket TTS — the speech
-server and voice catalog are Buzz's, extracted and run standalone), wake-word
-gating (openWakeWord), and a leading-silence trimmer so replies start on the
-first real sound instead of after the TTS model's baked-in pause.
+Built on [Pipecat](https://github.com/pipecat-ai/pipecat): desk mic/speaker transport, mobile WebRTC PWA (`mobile_server.py` + `client/`), and Pixel Watch / Wear OS Opus WebSocket relay (`wearable_bridge/` + `wearable_android/`), with Silero VAD + Smart Turn end-of-turn detection, local speech-to-text (MLX Whisper), streaming local text-to-speech (Qwen3-TTS MLX by default, with Pocket TTS, Kyutai TTS, and cloud providers selectable), wake-word gating (`sherpa-onnx` / `openWakeWord`), and leading/trailing silence trimmers.
 
 ## Architecture
 
 ```
-mic → wake gate → Whisper STT → conversation lane → Pocket TTS → speakers
-                                   │  (fast direct model call, small prompt,
-                                   │   one tool: delegating)
-                                   └─ delegate_to_hermes ─► full agent
-                                       (gateway, all tools/memory, async)
-                                       ─► spoken summary injected on completion
+mic / WebRTC / Watch WS → wake gate → Whisper STT → conversation lane → Qwen3-TTS → audio out
+                                                        │  (fast direct model call, small prompt,
+                                                        │   one tool: delegating)
+                                                        └─ delegate ─► back-office worker
+                                                            (Muse API / agent gateway, tools + memory)
+                                                            ─► spoken summary injected on completion
 ```
 
 - **Tier 1 — conversation lane.** A direct streaming call to a fast model
@@ -109,13 +104,13 @@ virtualenv.
 ## Requirements
 
 - macOS (developed on Apple Silicon), Python 3.12, `portaudio` (for PyAudio)
-- A local Pocket TTS setup (catalog voices) and a Whisper engine
-  (MLX Whisper by default; faster-whisper selectable)
-- An OpenAI-compatible agent gateway for the worker tier
-  (`HERMES_WORKER_URL`, default `http://127.0.0.1:8642/v1`)
-- A lane provider endpoint (`LANE_BASE_URL` / `LANE_MODEL`) and the API keys
-  for both, supplied through the environment — `run.sh` extracts them from
-  local `.env` files at runtime; no key is ever stored in this code.
+- **Local speech engines** (default):
+  - **STT**: MLX Whisper (`mlx-community/whisper-small-mlx` by default; faster-whisper or `HERMES_STT=kyutai` selectable)
+  - **TTS**: Local Qwen3-TTS MLX sidecar (`HERMES_QWEN_TTS_URL`, default `http://127.0.0.1:18083`, speaker `Ryan`); Pocket TTS (`HERMES_TTS_ENGINE=pocket`) and Kyutai TTS 1.6B (`HERMES_TTS_ENGINE=kyutai`) remain selectable
+- **Cloud mode (`--cloud` / `CLOUD_PROVIDERS_ONLY=1`)**: OpenRouter LLM + OpenAI/Deepgram/Groq STT + OpenAI/ElevenLabs/Cartesia TTS (no local MLX caches required)
+- **Conversation lane**: Any OpenAI-compatible streaming endpoint (`LANE_BASE_URL` / `LANE_MODEL`), or optional `GEMINI_LIVE_BACKEND=gemini-live` speech-to-speech mode
+- **Back-office worker**: Direct Muse API (`HERMES_WORKER_BACKEND=muse-api`, default) or an OpenAI-compatible agent bridge (`HERMES_WORKER_URL`, e.g. `http://127.0.0.1:8011/v1`)
+- API keys supplied through environment / local `.env` files at runtime — no key is ever stored in this code.
 
 ## A note on this copy
 
@@ -166,9 +161,13 @@ using the software inside a business or in a product, even if the software
 itself is given away for free. Commercial use requires a separate commercial
 license from the copyright holder. To ask about one, open an issue on this repository.
 
-## Current state — November 5, 2026
+## Current state — December 2026
 
-- Two-tier shape: a fast talking lane (DeepSeek V4.1 Flash via Open Design) up front, and the Hermes agent on the Mac Studio as the back office — shell, files, web, memory — reached through the delegate tool. Back-office work routes by effort through Hermes' delegation tiers on the Open Design provider: Flash for everyday work, DeepSeek V4 Pro for heavy work, Gemini 4 Argon when the speaker asks for the big brain.
-- The face is now a red-and-white Australian Shepherd (client avatar and icons), and the voice is a cheerful Australian male clone (Pocket TTS, temperature 0.9), with a trailing-silence trimmer in the speech pipeline so replies don't trail dead air.
-- The client is a single calm screen: big avatar, one plain status line, Talk / Mute / Volume, and everything technical tucked into a Details drawer. Playback runs through an in-page gain stage, so the phone's volume buttons govern what you hear.
-- A phoneme/viseme cue track is generated per reply and emitted by the mobile server (viseme.py) for the animated-avatar work in progress; the live client still shows the still portrait.
+- **Three transports**:
+  - **Desk** ([hermes_voice.py](hermes_voice.py), `run.sh`): Local mic/speakers with `sherpa-onnx` wake-word gating and Silero VAD barge-in.
+  - **Mobile WebRTC PWA** ([mobile_server.py](mobile_server.py), `run_mobile.sh`, `client/`): Single-screen PWA (`:8917`, typically exposed over Tailscale Serve `:8443` with private `coturn` TURN relay) featuring Talk / Mute / Volume controls, a Details drawer, and **live animated avatar lip-sync** (`#avatarRenderer` driving the 5 `vibherpunk-*.png` sprite frames from playback-locked PCM-RMS loudness, plus `AudioLevelTap` / `VisemeTap` and opt-in `FACE_SYNC_ENABLED=1` video).
+  - **Pixel Watch / Wear OS relay** (`wearable_bridge/`, `wearable_android/`): Optional Opus-over-WebSocket relay (`:8918`, Tailscale `:8449`), Wear OS + phone companion Kotlin apps, optional `/ws/amuse` target, and guarded outbound phone-call handoff.
+- **Speech & model stack**:
+  - **TTS**: Defaulted to local **Qwen3-TTS** MLX (`127.0.0.1:18083`, `Qwen3TTSService` / `AvatarQwenTTS`), with Pocket TTS (`HERMES_TTS_ENGINE=pocket`), Kyutai 1.6B (`HERMES_TTS_ENGINE=kyutai`), and cloud TTS (`--cloud`) available.
+  - **STT**: Local MLX Whisper (`whisper-small-mlx`) by default, with faster-whisper, Kyutai STT, and cloud STT (`--cloud`) available.
+  - **Lane & Worker**: OpenAI-compatible fast conversation lane (`LANE_BASE_URL` / `LANE_MODEL`) + direct Muse API worker (`HERMES_WORKER_BACKEND=muse-api`, `muse-spark-1.3-contributor` with native agent tools) or an OpenAI-compatible agent bridge (`AGY_WORKER_URL` / `HERMES_WORKER_URL`), plus optional `GEMINI_LIVE_BACKEND=gemini-live`.
