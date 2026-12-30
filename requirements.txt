@@ -1,0 +1,12 @@
+# Direct dependencies pinned (verified cold install 2026-12-29, macOS arm64,
+# Python 3.12). Transitive dependencies are resolved by uv at install time;
+# v0.1.0 ships no lockfile.
+pipecat-ai[pocket-tts,whisper,silero,local-smart-turn,openai]==1.19.0
+# direct pin: pipecat's mlx-whisper extra resolves an unbuildable numba on py3.12
+mlx-whisper==0.4.3
+pyaudio==0.2.14
+aiohttp==3.14.5
+loguru==0.7.3
+openai==3.76.1
+# direct import in hermes_voice.py
+numpy==2.5.5

@@ -1,0 +1,24 @@
+Vibherpunk Audio
+Copyright 2026 Adam Matar
+
+This product includes software developed by third parties, used under
+their own licenses (not redistributed in this repository; installed
+from PyPI / downloaded as described in models-manifest.json):
+
+- Pipecat (pipecat-ai) — BSD-2-Clause — https://github.com/pipecat-ai/pipecat
+- Whisper / mlx-whisper (OpenAI Whisper weights; MLX port by mlx-community)
+  — MIT — https://github.com/openai/whisper
+- Pocket TTS (Kyutai) — code MIT; model weights CC-BY-4.0
+  (kyutai/pocket-tts-without-voice-cloning) — https://github.com/kyutai-labs/pocket-tts
+- Silero VAD — MIT — https://github.com/snakers4/silero-vad
+- Smart Turn v3 (Pipecat / Daily) — BSD-2-Clause —
+  https://github.com/pipecat-ai/smart-turn (weights bundled with the
+  pipecat-ai install; see models-manifest.json)
+- NumPy — BSD-3-Clause — https://numpy.org
+- aiohttp, Loguru, PyAudio, OpenAI Python SDK — respective upstream
+  licenses (MIT/BSD/Apache-2.0)
+
+Model weights are never redistributed here; they download on first run
+(or arrive bundled with the pipecat-ai install, for Silero VAD and
+Smart Turn v3) and keep their upstream licenses. See
+models-manifest.json.

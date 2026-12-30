@@ -1,173 +1,97 @@
 # Vibherpunk Audio
+**Own your voice loop.**
 
-A live voice front-end that gives any agent harness ears and a voice. You talk
-out loud; a fast conversation lane answers immediately, and anything needing
-real work is delegated to the full agent in the background — its result is
-spoken aloud when it lands.
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-lightgrey.svg)
+![Python](https://img.shields.io/badge/python-3.12-blue.svg)
 
-It is a standalone program, not part of any harness: it runs as its own
-services and talks to the agent through the harness's ordinary API. The
-worker contract is one seam — an HTTP endpoint that takes a self-contained
-task and returns a result ending in a spoken summary — so the brain behind
-the voice can be swapped without touching the pipeline. The reference worker
-adapter in this snapshot targets a Hermes gateway; the lane is any
-OpenAI-compatible streaming endpoint.
+A local desk voice front end for your own AI agent. It listens on your Mac, talks back on your Mac, and stops talking when you interrupt it.
 
-The design borrows from multi-token prediction and speculative decoding: the
-fast lane starts the low-risk social part of the reply while the large agent
-does the authoritative work in parallel. Unlike draft tokens, spoken words
-cannot be discarded after the fact, so the lane never speculates about facts
-or results. Architecturally, the voice model is the front door and large
-agents are its hands — tools, memory, and actions. Perception workers can
-serve as its eyes through the same delegation seam; no camera worker is
-connected in this snapshot. Reachy Mini is the physical reference point for
-that pattern: an embodied voice surface with a camera, expressive movement,
-pluggable speech-to-speech backends, and background tools.
+We benchmarked it against MiniCPM-o 5.5 (27,497 GitHub stars, measured 2026-12-29), a full-duplex model. Single turn: dead tie on first audio (1,228 ms vs 1,238 ms). Long conversation: MiniCPM speaks first, we finish the sentence — 4 of 4 turns clean, theirs truncated 2 of 4. Full method and raw numbers in `BENCHMARKS.md`. We publish the losses too.
 
-> **Snapshot scope:** this commit brings the snapshot current with the
-> source deployment as of 2026-10-27: the desk system (Phases 0–1), the
-> mobile transport (`mobile_server.py` + `client/` — WebRTC with a private
-> TURN relay, service-worker and wake-lock fixes, and the PWA access-token
-> panel), the spoken sleep command with held results, the Sherpa
-> open-vocabulary wake spotter ("hey clanker" / "hey viber"; the trained
-> model remains as a one-setting rollback), the Vibherpunk rename in the
-> served client and the spoken lane prompt (the worker is "the back
-> office"), and the Phase 2 routed local lane (below). Internal
-> file/service names still carry the original `hermes-voice` working
-> name; the product was renamed **Vibherpunk Audio** on 2026-10-27
-> because it was never Hermes-specific.
->
-> **Phase 2 — routed local lane (in this snapshot, NOT shipped):** a
-> local fast model (MLX) behind `HERMES_LANE_BACKEND=relay|local`
-> (default `relay`) with three exits — answer / `quick_lookup` (bounded
-> local-memory search, sourced facts only) / delegate — routed either
-> in-generation or by a hybrid encoder decider (`HERMES_ROUTING`), plus
-> a transcript-layer anticipator. It benched chat first-audio at a
-> 0.40 s median (relay: 1.32 s, same harness) but missed the
-> delegation-ack gate (1.51 s vs ≤1.25 s) and the 100% discipline hard
-> rules, so the flag stays on `relay` in the source deployment too.
-> Full measurements: `RUNBOOK.md`, routed-lane section.
+Ears and mouth run locally in both supported configurations. Transcripts go to the one lane endpoint you configure — point it at your own hardware and nothing leaves your network. There is no silent fallback to another provider: if your lane is down, the failure is spoken, not rerouted. On the cloud lane, OpenRouter routes the model you chose to its upstream providers — that routing is OpenRouter's, and this program sets no provider order or fallback preference.
 
-Built on [Pipecat](https://github.com/pipecat-ai/pipecat): desk mic/speaker transport, mobile WebRTC PWA (`mobile_server.py` + `client/`), and Pixel Watch / Wear OS Opus WebSocket relay (`wearable_bridge/` + `wearable_android/`), with Silero VAD + Smart Turn end-of-turn detection, local speech-to-text (MLX Whisper), streaming local text-to-speech (Qwen3-TTS MLX by default, with Pocket TTS, Kyutai TTS, and cloud providers selectable), wake-word gating (`sherpa-onnx` / `openWakeWord`), and leading/trailing silence trimmers.
+![Cold install, security tests, and TTS/STT loop — real output](docs/demo.gif)
 
-## Architecture
+## Why
+- **Interruptible:** barge-in stops playback; silence stays silent (VAD-gated).
+- **Finishes sentences:** context survives correction turns ("teal… actually orange… what was it before?").
+- **Failure is spoken, never silent:** if the lane or delegation harness dies, it says so instead of going quiet.
+- **Your agent, your hardware:** the brain is one endpoint you pick; real work delegates over HTTP to your own agent harness, which owns tools and permissions.
 
-```
-mic / WebRTC / Watch WS → wake gate → Whisper STT → conversation lane → Qwen3-TTS → audio out
-                                                        │  (fast direct model call, small prompt,
-                                                        │   one tool: delegating)
-                                                        └─ delegate ─► back-office worker
-                                                            (Muse API / agent gateway, tools + memory)
-                                                            ─► spoken summary injected on completion
+## Benchmarks (measured 2026-12-29, M4 Max 36 GB)
+| Test | Vibherpunk relay | MiniCPM-o 5.5 (local) |
+|---|---|---|
+| Single-turn first audio, warm, median n=7 | 1,228 ms | 1,238 ms |
+| Consecutive turns first audio, median n=4 | 1,861 ms | 1,208 ms |
+| Consecutive turns completed cleanly | 4/4 | 2/4 (2 truncated) |
+| Consecutive complete-turn median | 6,396 ms | 3,652 ms |
+| Context recall/correction | 4/4 | knew answers, cut off speaking them |
+| 30 s silence | clean | clean (with VAD gate) |
+| Barge-in | 5/5, ~827 ms median stop | 706 ms p50 in gated pilot |
+
+MiniCPM is ~35% faster to first audio in long conversation. We are not claiming otherwise. Method and caveats: `BENCHMARKS.md`. The harness in `bench/` probes lane first-token latency only; it cannot reproduce the end-to-end table above.
+
+## Quickstart
+Requirements: macOS on Apple Silicon, [uv](https://docs.astral.sh/uv/), `portaudio` (`brew install portaudio`). Python 3.12 is provisioned by uv into `.venv`.
+
+Pick one lane configuration first — you supply the lane endpoint; this is the voice loop, not the brain:
+
+- **Local lane:** run any OpenAI-compatible server on loopback (e.g. LM Studio at `http://127.0.0.1:1234/v1`) serving a model you name.
+- **Cloud lane:** an OpenRouter API key. Speech-to-text and text-to-speech still run locally; only the conversation lane is cloud.
+
+```sh
+git clone <this-repo> vibherpunk-audio && cd vibherpunk-audio
+cp templates/hermes.env.example .env && chmod 600 .env
+# edit .env: local lane -> LANE_BASE_URL + LANE_MODEL
+#             cloud lane -> OPENROUTER_API_KEY
+./quickstart.sh          # creates .venv, installs deps, runs doctor
+./run.sh                 # desk voice loop (local lane)
+./run.sh --cloud         # desk voice loop (OpenRouter lane)
 ```
 
-- **Tier 1 — conversation lane.** A direct streaming call to a fast model
-  with a small, spoken-style system prompt. It answers chat itself and holds
-  a hard discipline: it never states a result it hasn't been given, and a
-  spoken promise without a real dispatch counts as a failure.
-- **Tier 2 — the agent as worker.** Delegation is an async call to an
-  OpenAI-compatible agent gateway (default profile: full tools + memory).
-  On completion, the worker's own spoken summary is injected into the live
-  conversation as an interruptible spoken turn.
-- **Failure is spoken, never silent.** If the lane provider or the agent is
-  unreachable, the front-end says so out loud and the conversation survives.
-- `hermes_voice_phase0.py` is the earlier single-tier version (talk straight
-  to the agent through a tool-trimmed profile), kept runnable for comparison.
+With a warm uv cache, install + doctor takes under 5 minutes; that excludes the first-run model download (MLX Whisper + Pocket TTS, ~676 MiB total — see `models-manifest.json`), which happens on first `./run.sh`. The Silero VAD (~2.2 MiB) and Smart Turn v3 (~8.3 MiB) models arrive bundled with the Pipecat install, not as a first-run download. Weights are never redistributed here.
 
-## Measured performance (desk, October 2026)
+`./quickstart.sh --doctor` (add `--cloud` for the cloud lane) checks platform, Python 3.12, portaudio, dependencies, and probes your configured lane for reachability and that it serves `LANE_MODEL`. Every failure names the exact remedy.
 
-| Stage | Time |
-|---|---|
-| Transcription (MLX Whisper small, warm) | 0.07–0.12 s |
-| TTS first byte (Pocket, local) | 91–99 ms |
-| Barge-in stop (simulated) | 155–162 ms |
-| Chat reply, end of speech → first sound (relay lane) | ~1.3 s median (re-measured 2026-10-27) |
-| Delegation acknowledgment (relay lane) | ~3.3 s median (re-measured) |
-| Chat reply (local routed lane, not shipped) | 0.40 s median |
-| Delegation acknowledgment (local routed lane, not shipped) | 1.51 s median |
+## How it works
+```
+mic -> Silero VAD + Smart Turn -> MLX Whisper STT (local) -> conversation lane -> Pocket TTS (local) -> speakers
+                                                                  |
+                                                                  +-- delegate --> your agent harness (HERMES_WORKER_URL, https or loopback)
+                                                                                   --> spoken summary when it finishes
+```
+Built on [Pipecat](https://github.com/pipecat-ai/pipecat). The lane answers conversation itself and delegates real work to your harness over an OpenAI-shaped HTTP endpoint. Without a harness it still talks; delegated requests report the back office is unavailable. This program has no built-in file, shell, or web tools — your harness owns tools and permissions.
 
-For context: independent benchmarks put frontier speech-to-speech models at
-0.8–1.2 s time-to-first-audio on real tasks, and most production voice agents
-at 1.4–1.7 s median end-to-end. The local stages here (STT, TTS, barge-in)
-run at best-in-class times at zero marginal cost; the remaining gap on the
-relay route is the lane model's first token. The Phase 2 local lane closes
-most of that gap on chat but is not shipped — it failed the discipline and
-ack gates (see the snapshot-scope note above). Full reasoning and test
-evidence: `RUNBOOK.md`.
+## Security — read this
+- **One lane, no fallback.** Exactly one lane endpoint is used: your loopback server or OpenRouter. A local lane plus an OpenRouter key in `.env` never fails over to the cloud. Redirects are refused on every outbound request (lane, delegation, doctor, bench probe), so a key or transcript payload is never re-sent to a redirect target on another host or over cleartext.
+- **Keys by exact host.** A key is attached only by exact host match over https or to loopback. Lookalike hosts get no key, unknown hosts get no key, and cleartext http to a known provider is refused. A configured endpoint receives its own key — that is how OpenAI-compatible clients work — so only configure endpoints you trust.
+- **Delegation is https-or-loopback only**, and its key is sent only to the exact `HERMES_WORKER_URL` you configured. Cleartext delegation to a non-loopback host is refused before any request.
+- **`.env` is allowlisted.** Only the documented keys in `templates/hermes.env.example` are read, only from `./.env`. No other app's env file is ever read. Keep `.env` at chmod 600; keys never live in this repo.
+- **Transcript log.** Session events including truncated transcript and spoken text are logged locally to `logs/metrics.jsonl` (directory mode 0700, file mode 0600) and echoed to the console. Opt out entirely — no log file and no event text on the console — with `VIBHERPUNK_TRANSCRIPT_LOG=off` in `.env`. See `SECURITY.md`.
 
-## Running it
+## Honest limits
+- macOS / Apple Silicon only in v0.1.0; other platforms untested and doctor will say so.
+- You supply the lane endpoint (local server or OpenRouter key) and, optionally, the agent harness.
+- Direct dependencies are pinned in `requirements.txt`; transitive dependencies are resolved by uv at install time (no lockfile in v0.1.0).
+- Spoken failure covers lane and delegation-harness failure. Microphone, speech-to-text, or text-to-speech failure cannot be spoken (there may be no working voice to speak with); check the console and doctor output.
+- Best-effort support, no SLA. Issues need `./quickstart.sh --doctor` output.
+- Not a model. If you want a full-duplex model, MiniCPM-o/Moshi are excellent.
 
-See `RUNBOOK.md` (Phase 1, the daily driver) — start/stop, wake behavior,
-environment knobs, logs, and troubleshooting. `install.sh` sets up the
-virtualenv.
+## Roadmap (v0.2, not in this release)
+- Mobile phone client (WebRTC PWA) and watch relay.
+- Wake-word gating (dormant fail-closed code is in the tree but forced off and unreachable through documented configuration in v0.1.0).
+- Built-in worker tools, if they can arrive with their own cold tests and security review. Until then, delegation to your harness is the supported path.
 
-## Requirements
+## Tests
+Behavior tests for the claims above (key routing, cleartext and redirect refusal, `.env` allowlist, no cloud fallback or provider preference, delegation key scope, log permissions and console opt-out, doctor probe, wake fail-closed) run with a plain runner — no pytest required:
 
-- macOS (developed on Apple Silicon), Python 3.12, `portaudio` (for PyAudio)
-- **Local speech engines** (default):
-  - **STT**: MLX Whisper (`mlx-community/whisper-small-mlx` by default; faster-whisper or `HERMES_STT=kyutai` selectable)
-  - **TTS**: Local Qwen3-TTS MLX sidecar (`HERMES_QWEN_TTS_URL`, default `http://127.0.0.1:18083`, speaker `Ryan`); Pocket TTS (`HERMES_TTS_ENGINE=pocket`) and Kyutai TTS 1.6B (`HERMES_TTS_ENGINE=kyutai`) remain selectable
-- **Cloud mode (`--cloud` / `CLOUD_PROVIDERS_ONLY=1`)**: OpenRouter LLM + OpenAI/Deepgram/Groq STT + OpenAI/ElevenLabs/Cartesia TTS (no local MLX caches required)
-- **Conversation lane**: Any OpenAI-compatible streaming endpoint (`LANE_BASE_URL` / `LANE_MODEL`), or optional `GEMINI_LIVE_BACKEND=gemini-live` speech-to-speech mode
-- **Back-office worker**: Direct Muse API (`HERMES_WORKER_BACKEND=muse-api`, default) or an OpenAI-compatible agent bridge (`HERMES_WORKER_URL`, e.g. `http://127.0.0.1:8011/v1`)
-- API keys supplied through environment / local `.env` files at runtime — no key is ever stored in this code.
+```sh
+python3 tests/test_security_defaults.py
+```
 
-## A note on this copy
-
-This is a sanitized snapshot of a working personal deployment. Machine
-specifics — absolute paths, the user's name in prompts and test fixtures,
-keys — have been parameterized or replaced with placeholders (e.g.
-`/path/to/hermes-voice` in the test scripts, "the user" in the lane prompt).
-Behavior and measurements are unchanged. Audio fixtures (`tests/*.wav`)
-from the original test runs are not included; the test scripts regenerate
-what they need.
-
-## The back office: you need an agent harness
-
-Vibherpunk Audio is a voice front end, not an agent. The parts divide like this:
-
-- **Whisper** hears (speech to text). **Pocket TTS** speaks. Neither does anything else.
-- **The conversation lane** (default model: GLM-5.3-Flash) talks. It answers what
-  can be answered on the spot and delegates everything that is real work.
-- **OpenCode Go is only a model provider** — it rents access to the lane and
-  worker models. It has no tools and cannot act on your computer.
-- **Real work** — reading files, checking a calendar, searching memory, running
-  commands, sending messages — is done by a back-office **agent harness** the
-  lane delegates to.
-
-The back office is reached through one OpenAI-shaped chat endpoint
-(`HERMES_WORKER_URL`, default `http://127.0.0.1:8642/v1`). The reference build
-uses the Hermes agent harness,
-which runs on your computer with its own tools, memory, and skills, and reports
-back when a delegated task is done; the result is then spoken aloud.
-
-Any harness that exposes an equivalent endpoint can serve as the back office.
-A bare model API cannot — it will reply with text but take no action, because
-nothing behind it can touch your computer. Using a Claude- or
-Antigravity-based agent as the back office would require a small bridge that
-accepts the chat request, hands the task to that agent, and returns its
-result; that bridge is not included in this repo.
-
-Without a harness connected, the system still talks, but delegated requests
-report that the back office is unavailable.
+## Topics
+`voice-assistant` `speech-to-speech` `local-ai` `whisper` `tts` `barge-in` `macos` `self-hosted` `ai-agent`
 
 ## License
-
-Vibherpunk Audio is free for personal and other noncommercial use under the
-PolyForm Noncommercial License 1.0.0 — see [LICENSE](LICENSE).
-
-Commercial use of any kind is **not** covered by that license. That includes
-using the software inside a business or in a product, even if the software
-itself is given away for free. Commercial use requires a separate commercial
-license from the copyright holder. To ask about one, open an issue on this repository.
-
-## Current state — December 2026
-
-- **Three transports**:
-  - **Desk** ([hermes_voice.py](hermes_voice.py), `run.sh`): Local mic/speakers with `sherpa-onnx` wake-word gating and Silero VAD barge-in.
-  - **Mobile WebRTC PWA** ([mobile_server.py](mobile_server.py), `run_mobile.sh`, `client/`): Single-screen PWA (`:8917`, typically exposed over Tailscale Serve `:8443` with private `coturn` TURN relay) featuring Talk / Mute / Volume controls, a Details drawer, and **live animated avatar lip-sync** (`#avatarRenderer` driving the 5 `vibherpunk-*.png` sprite frames from playback-locked PCM-RMS loudness, plus `AudioLevelTap` / `VisemeTap` and opt-in `FACE_SYNC_ENABLED=1` video).
-  - **Pixel Watch / Wear OS relay** (`wearable_bridge/`, `wearable_android/`): Optional Opus-over-WebSocket relay (`:8918`, Tailscale `:8449`), Wear OS + phone companion Kotlin apps, optional `/ws/amuse` target, and guarded outbound phone-call handoff.
-- **Speech & model stack**:
-  - **TTS**: Defaulted to local **Qwen3-TTS** MLX (`127.0.0.1:18083`, `Qwen3TTSService` / `AvatarQwenTTS`), with Pocket TTS (`HERMES_TTS_ENGINE=pocket`), Kyutai 1.6B (`HERMES_TTS_ENGINE=kyutai`), and cloud TTS (`--cloud`) available.
-  - **STT**: Local MLX Whisper (`whisper-small-mlx`) by default, with faster-whisper, Kyutai STT, and cloud STT (`--cloud`) available.
-  - **Lane & Worker**: OpenAI-compatible fast conversation lane (`LANE_BASE_URL` / `LANE_MODEL`) + direct Muse API worker (`HERMES_WORKER_BACKEND=muse-api`, `muse-spark-1.3-contributor` with native agent tools) or an OpenAI-compatible agent bridge (`AGY_WORKER_URL` / `HERMES_WORKER_URL`), plus optional `GEMINI_LIVE_BACKEND=gemini-live`.
+Apache-2.0 — see [LICENSE](LICENSE). Model weights keep their own upstream licenses; see `models-manifest.json` and [NOTICE](NOTICE).
